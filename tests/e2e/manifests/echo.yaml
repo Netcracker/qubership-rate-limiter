@@ -107,3 +107,40 @@ spec:
       backendRefs:
         - name: e2e-echo
           port: 8080
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: e2e-echo-public-gateway-allow
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: public-gateway
+  action: ALLOW
+  rules:
+    - to:
+        - operation:
+            methods: [GET]
+            # Match the probe route's path prefixes, including their subpaths.
+            paths:
+              - /e2e-leader
+              - /e2e-leader/*
+              - /e2e-ratelimit
+              - /e2e-ratelimit/*
+              - /e2e-redis
+              - /e2e-redis/*
+              - /e2e-satellite
+              - /e2e-satellite/*
+              - /e2e-stray
+              - /e2e-stray/*
+              - /e2e-management-reset
+              - /e2e-management-reset/*
+              - /e2e-split
+              - /e2e-split/*
+              - /e2e-cost
+              - /e2e-cost/*
+              - /e2e-excluded
+              - /e2e-excluded/*
+              - /e2e
+              - /e2e/*
