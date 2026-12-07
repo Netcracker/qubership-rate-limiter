@@ -248,6 +248,7 @@ jobs:
           load_seconds=$(yq -o=json '.load.steps' "$steps_file" | jq -er 'map(.seconds) | add | select(. > 0)')
           echo "load_seconds=$load_seconds" >> "$GITHUB_OUTPUT"
           helm lint tests/load/chart "${values[@]}"
+          kubectl apply -n "${LOAD_NAMESPACE}" -f tests/load/kind/gateway-authorization.yaml
           helm upgrade --install loadtest tests/load/chart \
             --namespace "${LOAD_NAMESPACE}" "${values[@]}"
           kubectl wait ratelimitpolicies.ratelimit.netcracker.com/gateway.public -n "${LOAD_NAMESPACE}" \
