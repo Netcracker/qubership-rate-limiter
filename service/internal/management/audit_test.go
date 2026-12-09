@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netcracker/qubership-rate-limiter/engine/model"
+	"github.com/netcracker/qubership-rate-limiter/service/internal/records"
 )
 
 // Every mutation is audited, and the journal is the primary carrier: who
@@ -118,11 +119,19 @@ func TestAudit_recordsABulkAcceptance(t *testing.T) {
 	log := &recordingLogger{}
 	h.api.Log = log
 
-	h.preview(t, map[string]any{
-		"selector": map[string]any{"ruleIds": []string{"orders"}},
-	}, "key-1")
+	const requestID = "trace-bulk"
+	response := h.callWith(t, http.MethodPost, BasePath+"/domains/"+testDomain+"/counter-resets",
+		listedCaller, map[string]any{
+			"selector": map[string]any{"ruleIds": []string{"orders"}},
+			"dryRun":   true,
+		}, func(request *http.Request) {
+			request.Header.Set(headerIdempotencyKey, "key-1")
+			request.Header.Set(RequestIDHeader, requestID)
+		})
+	require.Equal(t, http.StatusOK, response.Code, "body: %s", response.Body.String())
 
 	line := log.find(t, "management mutation accepted")
+	assert.Equal(t, requestID, loggedRequestID(line))
 	for _, part := range []string{
 		"subject=" + listedCaller,
 		"idempotencyKey=key-1",
@@ -174,4 +183,31 @@ func TestAudit_carriesTheCallersRequestID(t *testing.T) {
 	id, err := xrequestid.Of(log.find(t, "management mutation ").ctx)
 	require.NoError(t, err, "the line was written under a context carrying the id")
 	assert.Equal(t, "trace-42", id.GetRequestId())
+}
+
+type corruptResetAnswer struct{ records.Store }
+
+func (s corruptResetAnswer) Lookup(ctx context.Context, keys records.Keys) (records.Record, error) {
+	record, err := s.Store.Lookup(ctx, keys)
+	record.Answer = []byte("{")
+	return record, err
+}
+
+func TestReset_logsTheRequestIDWhenTheRecordedAnswerIsUnreadable(t *testing.T) {
+	h := newTestAPI(t)
+	first := h.reset(t, addressAlice, "key-1", listedCaller)
+	require.Equal(t, http.StatusOK, first.Code, "body: %s", first.Body.String())
+	h.api.Records = corruptResetAnswer{Store: h.records}
+	log := &recordingLogger{}
+	h.api.Log = log
+
+	const requestID = "trace-reset-retry"
+	target := BasePath + "/domains/" + testDomain + "/counters?" + addressAlice
+	response := h.callWith(t, http.MethodDelete, target, listedCaller, nil, func(request *http.Request) {
+		request.Header.Set(headerIdempotencyKey, "key-1")
+		request.Header.Set(RequestIDHeader, requestID)
+	})
+
+	requireError(t, response, http.StatusInternalServerError, CodeInternal)
+	assert.Equal(t, requestID, loggedRequestID(log.find(t, "failed to read a recorded reset answer")))
 }
