@@ -214,7 +214,7 @@ token logs `management API refused a bearer token kid=<kid> error=<error>`. An H
 Request-read failures that reach the API's error handler use service-written messages.
 
 | Condition | HTTP status and code | Message |
-|---|---|---|
+| --- | --- | --- |
 | Body over 1 MiB (1048576 bytes) | 400, `RLS-0400` | `the request body is larger than the 1048576 bytes this API accepts` |
 | Unparseable HTTP/1.1 request | 400, `RLS-0400` | `the request could not be parsed as HTTP/1.1` |
 | Request line and headers over the read buffer | 431, `RLS-0400` | `the request line and headers are larger than the <size> bytes this API accepts` |
