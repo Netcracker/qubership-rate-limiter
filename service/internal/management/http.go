@@ -18,19 +18,13 @@ import (
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/baseproviders/xrequestid"
 )
 
-// RequestIDHeader carries the correlation id.
+// RequestIDHeader carries the optional request ID. The API returns it in the
+// response header and in meta.requestId on TMF errors. The same ID appears in
+// request logs, including mutation audit lines. At the default log level, a
+// client refusal carries the ID in the response alone.
 //
-// It is optional on the request and mandatory on responses the API writes.
-// The same value is in meta.requestId of the API's error bodies and in its
-// request logs, including mutation audit lines. A 4xx refusal writes no line
-// at the default log level, so its ID is available in the response.
-//
-// The platform owns all of that. Its context propagation reads the header or
-// generates a value, puts it on the response, and prints it beside every log
-// line. This package therefore neither generates ids nor writes the header on a
-// normal request. What is left here is the one rule the propagation does not
-// have: a value outside the log-safe pattern is refused rather than passed
-// through (see withRequestID).
+// The listener's plain-text refusals for unrecognized methods and Trailer
+// headers naming more than 16 fields carry no request ID.
 const RequestIDHeader = xrequestid.X_REQUEST_ID_HEADER_NAME
 
 // requestIDPattern is the log-safe shape a caller-supplied id has to have. The
@@ -47,34 +41,46 @@ const maxRequestBody = 1 << 20 // 1 MiB
 // localSubject is where the identity middleware keeps the caller.
 const localSubject = "ratelimit.subject"
 
-// withRequestID refuses a correlation id this service would not want to write
-// down.
-//
-// The id reaches logs, the audit journal, and error bodies verbatim, so a value
-// carrying control characters could forge whole records. Rewriting it quietly
-// would break the correlation the header exists for, which leaves refusing as
-// the only option, and it is the one the API documents.
-//
-// Everything else about the header belongs to the platform: propagation put a
-// value in the context before this ran and will put one on the response. Only
-// the refusal path touches either, and it replaces both, so the caller's value
-// never reaches a log line or a response header.
+type requestIDStatusKey struct{}
+
+// withRequestID rejects multiple or invalid request IDs with a fresh ID in the
+// refusal. On a request-read failure, Fiber runs Use middleware with the
+// failure status already set. Return without running later middleware so the
+// error handler can answer the original failure.
 func withRequestID(c fiber.Ctx) error {
-	id := c.Get(RequestIDHeader)
-	invalidID := id != "" && !requestIDPattern.MatchString(id)
-	if invalidID {
-		replaceRequestID(c)
+	status := c.Response().StatusCode()
+	c.Locals(requestIDStatusKey{}, status)
+
+	id, valid := suppliedRequestID(c)
+	resolved := requestIDOf(c)
+	invalidID := !valid || resolved != "" && !requestIDPattern.MatchString(resolved)
+	switch {
+	case invalidID:
+		setRequestID(c, "")
+	case resolved == "":
+		setRequestID(c, id)
 	}
-	// Fiber seeds the response status before replaying middleware for a read
-	// failure. Leave that failure to the error handler after setting its id.
-	if c.Response().StatusCode() >= http.StatusBadRequest {
+
+	if status >= http.StatusBadRequest {
 		return nil
 	}
 	if invalidID {
-		return invalid("the "+RequestIDHeader+" header does not match "+requestIDPattern.String(),
+		return invalid("send one "+RequestIDHeader+" header matching "+requestIDPattern.String(),
 			RequestIDHeader)
 	}
 	return c.Next()
+}
+
+// suppliedRequestID accepts an absent header or exactly one log-safe value.
+func suppliedRequestID(c fiber.Ctx) (string, bool) {
+	values := c.Request().Header.PeekAll(RequestIDHeader)
+	if len(values) == 0 {
+		return "", true
+	}
+	if len(values) == 1 && requestIDPattern.Match(values[0]) {
+		return string(values[0]), true
+	}
+	return "", false
 }
 
 // requestTimeout bounds the store calls a request makes under its own
@@ -91,33 +97,25 @@ func withDeadline(c fiber.Ctx) error {
 	return c.Next()
 }
 
-// replaceRequestID swaps a refused id for a fresh one, in the context the
-// platform logger reads and in the response header it already wrote.
-func replaceRequestID(c fiber.Ctx) {
-	provider := xrequestid.XRequestIdProvider{}
-	// An empty value asks the platform to generate one.
-	ctx, err := provider.Set(c.Context(), xrequestid.NewXRequestIdContextObject(""))
-	if err == nil {
-		c.SetContext(ctx)
-	}
-	c.Set(RequestIDHeader, requestIDOf(c))
-}
-
-// adoptRequestID gives a request the middleware never saw its id: the one the
-// caller sent when it matches requestIDPattern, a fresh one otherwise, in the
-// context the platform logger reads and in the response header.
-func adoptRequestID(c fiber.Ctx) {
-	id := c.Get(RequestIDHeader)
-	if !requestIDPattern.MatchString(id) {
-		// An empty value asks the platform to generate one.
-		id = ""
-	}
+// setRequestID sets the ID in the platform context and response header. An
+// empty ID asks the platform to generate one.
+func setRequestID(c fiber.Ctx, id string) {
 	provider := xrequestid.XRequestIdProvider{}
 	ctx, err := provider.Set(c.Context(), xrequestid.NewXRequestIdContextObject(id))
 	if err == nil {
 		c.SetContext(ctx)
 	}
 	c.Set(RequestIDHeader, requestIDOf(c))
+}
+
+// adoptRequestID resolves a safe ID when the error handler runs before
+// withRequestID. Keep an existing valid ID when the caller supplied none.
+func adoptRequestID(c fiber.Ctx) {
+	id, valid := suppliedRequestID(c)
+	if valid && id == "" && requestIDPattern.MatchString(requestIDOf(c)) {
+		id = requestIDOf(c)
+	}
+	setRequestID(c, id)
 }
 
 // writeJSON sends a success body. Every endpoint here answers 200 on success,

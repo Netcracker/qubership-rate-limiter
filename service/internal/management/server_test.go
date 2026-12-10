@@ -3,8 +3,9 @@ package management
 import (
 	"bytes"
 	"compress/gzip"
-	"encoding/json"
-	"io"
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,6 +13,9 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/golang-jwt/jwt/v5"
+	errs "github.com/netcracker/qubership-core-lib-go-error-handling/v3/errors"
+	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/baseproviders/xrequestid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -84,7 +88,7 @@ func TestNewApp_isBuildableTwiceInOneProcess(t *testing.T) {
 // fasthttp cuts an oversized body before any handler runs, so this is two
 // facts: the limit is the one this package documents rather than fiber's 4 MiB
 // default, and what the cut produces is answered as a bad request, which
-// TestErrorHandler_answersAnOversizedBodyAsABadRequest holds. Under the
+// TestApp_answersAnOversizedBodyWithARequestID holds. Under the
 // platform's default handler it would be RLS-0500, telling a client branching
 // on codes that the server broke when its request was simply too large.
 func TestApp_boundsTheRequestBodyAtItsOwnLimit(t *testing.T) {
@@ -93,20 +97,161 @@ func TestApp_boundsTheRequestBodyAtItsOwnLimit(t *testing.T) {
 		"the guard in decodeJSON runs after the body is in memory; this is the limit")
 }
 
-func TestErrorHandler_answersAnOversizedBodyAsABadRequest(t *testing.T) {
-	app := fiber.New(fiber.Config{ErrorHandler: managementErrorHandler()})
-	app.Get("/", func(fiber.Ctx) error { return fiber.ErrRequestEntityTooLarge })
+func TestWithRequestID_stopsBeforeLaterMiddlewareOnReadFailures(t *testing.T) {
+	tests := []struct {
+		name, id              string
+		readFailure, wantNext bool
+		wantStatus            int
+	}{
+		{name: "read failure without an ID", readFailure: true, wantStatus: http.StatusBadRequest},
+		{name: "read failure with a valid ID", id: "client-id", readFailure: true, wantStatus: http.StatusBadRequest},
+		{name: "read failure with an invalid ID", id: "invalid id", readFailure: true, wantStatus: http.StatusBadRequest},
+		{name: "normal request with a valid ID", id: "client-id", wantNext: true, wantStatus: http.StatusNoContent},
+		{name: "normal request with an invalid ID", id: "invalid id", wantStatus: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := fiber.New(fiber.Config{ErrorHandler: managementErrorHandler(&API{Log: discardLogger{}})})
+			app.Use(func(c fiber.Ctx) error {
+				setRequestID(c, c.Get(RequestIDHeader))
+				if tt.readFailure {
+					c.Status(http.StatusBadRequest)
+				}
+				return c.Next()
+			})
+			app.Use(withRequestID)
+			nextCalled := false
+			app.Use(func(c fiber.Ctx) error {
+				nextCalled = true
+				return c.SendStatus(http.StatusNoContent)
+			})
 
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/", nil), fiber.TestConfig{Timeout: 0})
-	require.NoError(t, err)
-	defer func() { require.NoError(t, response.Body.Close()) }()
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.id != "" {
+				req.Header.Set(RequestIDHeader, tt.id)
+			}
+			response := (&testAPI{app: app}).send(t, req)
+			assert.Equal(t, tt.wantNext, nextCalled)
+			assert.Equal(t, tt.wantStatus, response.Code)
+			id := response.Header().Get(RequestIDHeader)
+			if tt.id == "client-id" {
+				assert.Equal(t, tt.id, id)
+			} else {
+				assert.Regexp(t, requestIDPattern, id)
+			}
+			if tt.readFailure {
+				assert.Empty(t, response.Body.String(), "the listener writes the refusal after middleware traversal")
+			} else if !tt.wantNext {
+				requireTmfError(t, response, http.StatusBadRequest, CodeInvalidRequest)
+			}
+		})
+	}
+}
 
-	raw, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusBadRequest, response.StatusCode, "body: %s", raw)
-	var body errorBody
-	require.NoError(t, json.Unmarshal(raw, &body), "body: %s", raw)
-	assert.Equal(t, CodeInvalidRequest.Code, body.Code, "body: %s", raw)
+func TestManagementErrorHandler_classifiesAndRendersErrors(t *testing.T) {
+	const detail = "diagnostic that belongs in the logs"
+	tests := []struct {
+		name        string
+		err         error
+		readStatus  int
+		wantStatus  int
+		wantCode    errs.ErrorCode
+		wantMessage string
+		wantLog     bool
+	}{
+		{name: "wrapped API error", err: fmt.Errorf("wrapper: %w", notFound("domain missing")),
+			wantStatus: http.StatusNotFound, wantCode: CodeNotFound, wantMessage: "domain missing"},
+		{name: "wrapped middleware authentication error", err: fmt.Errorf("wrapper: %w", fiber.ErrUnauthorized),
+			wantStatus: http.StatusUnauthorized, wantCode: CodeUnauthorized, wantMessage: "Unauthorized"},
+		{name: "middleware access denied", err: fiber.ErrForbidden,
+			wantStatus: http.StatusForbidden, wantCode: CodeForbidden, wantMessage: "Forbidden"},
+		{name: "middleware not found", err: fiber.ErrNotFound,
+			wantStatus: http.StatusNotFound, wantCode: CodeNotFound, wantMessage: "Not Found"},
+		{name: "middleware bad request", err: fiber.NewError(http.StatusBadRequest, detail),
+			wantStatus: http.StatusBadRequest, wantCode: CodeInvalidRequest, wantMessage: "Bad Request"},
+		{name: "middleware rate limit", err: fiber.NewError(http.StatusTooManyRequests, detail),
+			wantStatus: http.StatusTooManyRequests, wantCode: CodeInvalidRequest, wantMessage: "Too Many Requests"},
+		{name: "read timeout", err: fiber.NewError(http.StatusRequestTimeout, detail), readStatus: http.StatusRequestTimeout,
+			wantStatus: http.StatusRequestTimeout, wantCode: CodeInvalidRequest, wantMessage: "the request could not be read: Request Timeout"},
+		{name: "read transport failure", err: fiber.ErrBadGateway, readStatus: http.StatusBadGateway,
+			wantStatus: http.StatusBadGateway, wantCode: CodeInternal, wantMessage: "Bad Gateway"},
+		{name: "plain service error", err: errors.New(detail), wantLog: true,
+			wantStatus: http.StatusInternalServerError, wantCode: CodeInternal, wantMessage: internalErrorMessage},
+		{name: "foreign catalog error", err: errs.NewError(errs.ErrorCode{Code: "OTHER-1", Title: "Other"}, detail, nil), wantLog: true,
+			wantStatus: http.StatusInternalServerError, wantCode: CodeInternal, wantMessage: internalErrorMessage},
+		{name: "Fiber internal error", err: fiber.ErrInternalServerError, wantLog: true,
+			wantStatus: http.StatusInternalServerError, wantCode: CodeInternal, wantMessage: internalErrorMessage},
+		{name: "wrapped Fiber server error", err: fmt.Errorf("wrapper: %w", fiber.NewError(http.StatusNotImplemented, detail)), wantLog: true,
+			wantStatus: http.StatusNotImplemented, wantCode: CodeInternal, wantMessage: internalErrorMessage},
+		{name: "Fiber status below 400", err: fiber.NewError(http.StatusFound, detail), wantLog: true,
+			wantStatus: http.StatusInternalServerError, wantCode: CodeInternal, wantMessage: internalErrorMessage},
+		{name: "Fiber status at 600", err: fiber.NewError(600, detail), wantLog: true,
+			wantStatus: http.StatusInternalServerError, wantCode: CodeInternal, wantMessage: internalErrorMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := &recordingLogger{}
+			app := fiber.New(fiber.Config{ErrorHandler: managementErrorHandler(&API{Log: log})})
+			app.Use(func(c fiber.Ctx) error {
+				if tt.readStatus != 0 {
+					c.Status(tt.readStatus)
+				}
+				return tt.err
+			})
+			response := (&testAPI{app: app}).send(t, httptest.NewRequest(http.MethodGet, "/", nil))
+			body := requireTmfError(t, response, tt.wantStatus, tt.wantCode)
+			assert.Equal(t, tt.wantMessage, body.Message)
+			assert.NotContains(t, response.Body.String(), detail)
+			if tt.wantStatus == http.StatusUnauthorized {
+				assert.Equal(t, "Bearer", response.Header().Get(fiber.HeaderWWWAuthenticate))
+			}
+			if tt.wantLog {
+				line := log.find(t, "management API request failed")
+				assert.Contains(t, line.message, tt.err.Error())
+				id, err := xrequestid.Of(line.ctx)
+				require.NoError(t, err)
+				assert.Equal(t, body.Meta.RequestID, id.GetRequestId())
+			} else {
+				assert.Empty(t, log.lines)
+			}
+		})
+	}
+}
+
+type panickingVerifier struct{}
+
+func (panickingVerifier) Verify(context.Context, string) (*jwt.Token, error) {
+	panic(fiber.NewError(http.StatusUnauthorized, "verifier panicked"))
+}
+
+func TestApp_answersRecoveredPanicsAsInternalErrors(t *testing.T) {
+	h := newTestAPI(t)
+	log := &recordingLogger{}
+	h.api.Log = log
+	verifier := Verifier(panickingVerifier{})
+	h.api.verifier.Store(&verifier)
+
+	response := h.call(t, http.MethodGet, BasePath+"/domains", listedCaller, nil)
+	body := requireTmfError(t, response, http.StatusInternalServerError, CodeInternal)
+	assert.Equal(t, internalErrorMessage, body.Message)
+	assert.Empty(t, response.Header().Get(fiber.HeaderWWWAuthenticate))
+	assert.NotContains(t, response.Body.String(), "verifier panicked")
+	assert.Contains(t, log.find(t, "management API request failed").message, "verifier panicked")
+}
+
+func TestApp_refusesDuplicateRequestIDs(t *testing.T) {
+	addr := listenForRawRequests(t, newTestAPI(t).app)
+	for _, path := range []string{BasePath + "/domains", "/unmatched"} {
+		t.Run(path, func(t *testing.T) {
+			response := sendRawRequest(t, addr, "GET "+path+" HTTP/1.1\r\nHost: management\r\n"+
+				"Authorization: Bearer "+testToken(listedCaller)+"\r\n"+
+				RequestIDHeader+": first-id\r\n"+RequestIDHeader+": second-id\r\n\r\n")
+			body := requireTmfError(t, response, http.StatusBadRequest, CodeInvalidRequest)
+			assert.Equal(t, []string{RequestIDHeader}, body.Meta.Fields)
+			assert.Regexp(t, requestIDPattern, body.Meta.RequestID)
+			assert.NotContains(t, []string{"first-id", "second-id"}, body.Meta.RequestID)
+		})
+	}
 }
 
 // An oversized body gets a request ID whether Fiber replays the middleware
@@ -116,13 +261,17 @@ func TestApp_answersAnOversizedBodyWithARequestID(t *testing.T) {
 	path := BasePath + "/domains/" + testDomain + "/counter-resets"
 
 	tests := []struct {
-		name, method, path, sentID, wantID string
+		name, method, path, wantID string
+		sentIDs                    []string
 	}{
 		{name: "known method without an id", method: http.MethodPost, path: path},
-		{name: "known method with an id", method: http.MethodPost, path: path, sentID: "oversized-1", wantID: "oversized-1"},
-		{name: "known method with an invalid id", method: http.MethodPost, path: path, sentID: "invalid id"},
+		{name: "known method with an id", method: http.MethodPost, path: path, sentIDs: []string{"oversized-1"}, wantID: "oversized-1"},
+		{name: "known method with an invalid id", method: http.MethodPost, path: path, sentIDs: []string{"invalid id"}},
 		{name: "unknown method without an id", method: "FOO", path: path},
-		{name: "unknown method with an id", method: "FOO", path: path, sentID: "oversized-2", wantID: "oversized-2"},
+		{name: "unknown method with an id", method: "FOO", path: path, sentIDs: []string{"oversized-2"}, wantID: "oversized-2"},
+		{name: "unknown method with an invalid id", method: "FOO", path: path, sentIDs: []string{"invalid id"}},
+		{name: "known method with duplicate ids", method: http.MethodPost, path: path, sentIDs: []string{"first-id", "second-id"}},
+		{name: "unknown method with duplicate ids", method: "FOO", path: path, sentIDs: []string{"first-id", "second-id"}},
 		{name: "outside the API prefix", method: http.MethodPost, path: "/unmatched"},
 	}
 	for _, tt := range tests {
@@ -130,16 +279,18 @@ func TestApp_answersAnOversizedBodyWithARequestID(t *testing.T) {
 			// Fiber rejects the declared length before reading any body.
 			request := tt.method + " " + tt.path + " HTTP/1.1\r\nHost: management\r\n" +
 				"Content-Length: " + strconv.Itoa(maxRequestBody+1) + "\r\n"
-			if tt.sentID != "" {
-				request += RequestIDHeader + ": " + tt.sentID + "\r\n"
+			for _, id := range tt.sentIDs {
+				request += RequestIDHeader + ": " + id + "\r\n"
 			}
 			response := sendRawRequest(t, addr, request+"\r\n")
-			body := requireReadRefusal(t, response, http.StatusBadRequest)
+			body := requireTmfError(t, response, http.StatusBadRequest, CodeInvalidRequest)
 			if tt.wantID != "" {
 				assert.Equal(t, tt.wantID, body.Meta.RequestID)
 			} else {
 				assert.Regexp(t, requestIDPattern, body.Meta.RequestID)
+				assert.NotContains(t, tt.sentIDs, body.Meta.RequestID)
 			}
+			assert.Equal(t, "the request body is larger than the "+strconv.Itoa(maxRequestBody)+" bytes this API accepts", body.Message)
 		})
 	}
 }

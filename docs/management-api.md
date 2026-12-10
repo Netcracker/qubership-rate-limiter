@@ -202,38 +202,39 @@ correlation: the client neither parses nor constructs it, and its format is outs
 
 ## Response observability and errors
 
-X-Request-Id is optional on every operation. A value outside the log-safe pattern is refused with RLS-0400 and the
-response carries a new ID. Responses the management API writes carry the caller's valid ID or a generated one, and
-the API's error bodies include it as meta.requestId. The service carries it into the audit journal line of a
-mutation and the error line of a failure inside the service or its store. A refusal (401, 403, or another 4xx) writes
-no line at the chart's default `LOG_LEVEL: info`, so its id is in the response alone; at `debug`, a refused token
-writes `management API refused a bearer token kid=<kid> error=<error>`. 401 is an explicit response on all operations
-with a mandatory WWW-Authenticate: Bearer.
+Send at most one `X-Request-Id` per request. The API returns a valid caller-supplied ID and generates one when the
+header is absent, repeated, or invalid. On a request the listener can read, a duplicate or invalid header returns
+`RLS-0400`. TMF error bodies carry the response ID in `meta.requestId`.
 
-Request-read failures with a 4xx status use RLS-0400 with service-written messages. A body over 1 MiB (1048576 bytes) returns HTTP 400
-with `the request body is larger than the 1048576 bytes this API accepts`. An unparseable request returns HTTP 400
-with `the request could not be parsed as HTTP/1.1`. A request line and headers that exceed the configured read buffer
-return HTTP 431 with `the request line and headers are larger than the <size> bytes this API accepts`, where
-`<size>` is the buffer size in bytes.
+The service includes the ID in mutation audit lines and in error logs for failures inside the service or its store.
+At the chart's default `LOG_LEVEL: info`, a client refusal carries the ID in the response alone. At `debug`, a refused
+token logs `management API refused a bearer token kid=<kid> error=<error>`. An HTTP 401 response includes
+`WWW-Authenticate: Bearer`.
 
-On GET /rules, GET /counters, and DELETE /counters, a query parameter the
-endpoint does not define is 0400 with `the query carries parameters this endpoint does not define: <names>`, never
-ignored (names are case-sensitive: `dryrun` is not `dryRun`).
+Request-read failures that reach the API's error handler use service-written messages.
 
-Fiber v3 rejects two kinds of requests before the API can add a request ID or a TMF envelope. Both responses are
-plain text.
+| Condition | HTTP status and code | Message |
+|---|---|---|
+| Body over 1 MiB (1048576 bytes) | 400, `RLS-0400` | `the request body is larger than the 1048576 bytes this API accepts` |
+| Unparseable HTTP/1.1 request | 400, `RLS-0400` | `the request could not be parsed as HTTP/1.1` |
+| Request line and headers over the read buffer | 431, `RLS-0400` | `the request line and headers are larger than the <size> bytes this API accepts` |
+| Request exceeds the read timeout | 408, `RLS-0400` | `the request could not be read: Request Timeout` |
+| Unsupported `Transfer-Encoding`, such as `gzip` | 501, `RLS-0500` | `Not Implemented` |
 
-- An unrecognized method, such as a lowercase `get`, returns HTTP 501. Fiber v2 returned HTTP 400.
-- A chunked request whose `Trailer` header names more than 16 fields returns HTTP 431. Fiber v2 served the request.
+The read buffer defaults to 10 KiB (10240 bytes). The `<size>` in the HTTP 431 message is the configured buffer size
+in bytes. Other 4xx read failures that reach the error handler keep their HTTP status and use `RLS-0400`.
 
-Fiber v3 also changes how it reads and routes requests.
+On GET /rules, GET /counters, and DELETE /counters, an undefined query parameter returns `RLS-0400` with
+`the query carries parameters this endpoint does not define: <names>`. Parameter names are case-sensitive.
 
-- `QUERY` is recognized as an HTTP method. An authenticated `QUERY` to a management path reaches the API's
-  RLS-0404 catch-all. Fiber v2 rejected the method with HTTP 400.
-- Fiber resolves dot segments and decodes percent-encoded unreserved characters before routing. Use canonical
-  paths for management operations. For example, an authorized `DELETE` with `count%65rs` in place of `counters`
-  can now reset counters where Fiber v2 returned HTTP 404.
-- An unsupported `Transfer-Encoding` such as `gzip` returns HTTP 501 with RLS-0500. Fiber v2 returned HTTP 400.
+Two listener refusals return plain text without `X-Request-Id` or a TMF envelope.
+
+- An unrecognized HTTP method, such as lowercase `get`, returns HTTP 501.
+- A `Trailer` header that names more than 16 fields returns HTTP 431.
+
+An authenticated `QUERY` to a management path reaches the API and returns HTTP 404 with `RLS-0404`. The listener
+resolves dot segments and decodes percent-encoded unreserved characters before routing. Use canonical paths for
+management operations.
 
 Errors are NC.TMFErrorResponse.v1.0: id (the instance UUID), code (the contract for branching), reason (the code's
 title), message (detail, not a contract), status (as a string), meta.requestId (mandatory), an optional meta.fields

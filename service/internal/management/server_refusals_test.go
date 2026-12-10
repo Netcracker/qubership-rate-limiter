@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	errs "github.com/netcracker/qubership-core-lib-go-error-handling/v3/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,7 +52,7 @@ func TestApp_answersRequestsRefusedWhileReadingInTheTmfEnvelope(t *testing.T) {
 			// Fill the buffer without ending the headers so the connection
 			// has no unread input when fasthttp sends the response.
 			name:        "headers over the read buffer",
-			request:     paddedHeaders("GET "+BasePath+"/domains HTTP/1.1\r\nHost: management\r\n", readBuffer),
+			request:     paddedHeaders("GET "+BasePath+"/domains HTTP/1.1\r\nHost: management\r\n"+authorization, readBuffer),
 			wantMessage: fmt.Sprintf("the request line and headers are larger than the %d bytes this API accepts", readBuffer),
 			wantStatus:  http.StatusRequestHeaderFieldsTooLarge,
 		},
@@ -65,9 +66,9 @@ func TestApp_answersRequestsRefusedWhileReadingInTheTmfEnvelope(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			response := sendRawRequest(t, addr, tt.request)
-			body := requireReadRefusal(t, response, tt.wantStatus)
+			body := requireTmfError(t, response, tt.wantStatus, CodeInvalidRequest)
 			assert.Equal(t, tt.wantMessage, body.Message)
-			assert.NotContains(t, response.Body.String(), "Authorization", "response headers must not quote the request")
+			assert.NotContains(t, response.Body.String(), "Authorization", "response body must not quote request headers")
 			assert.NotContains(t, response.Body.String(), token, "response body must not quote the bearer token")
 		})
 	}
@@ -85,7 +86,13 @@ func TestApp_answersFiberRefusalsBeforeRoutingInPlainText(t *testing.T) {
 			wantStatus: http.StatusNotImplemented,
 		},
 		{
-			name: "too many trailer names",
+			name: "too many trailer names without chunked transfer",
+			request: "GET " + BasePath + "/domains HTTP/1.1\r\nHost: management\r\n" +
+				"Trailer: a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q\r\n\r\n",
+			wantStatus: http.StatusRequestHeaderFieldsTooLarge,
+		},
+		{
+			name: "too many trailer names with chunked transfer",
 			request: "POST " + BasePath + "/simulations HTTP/1.1\r\nHost: management\r\n" +
 				"Transfer-Encoding: chunked\r\n" +
 				"Trailer: a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q\r\n\r\n" +
@@ -98,16 +105,63 @@ func TestApp_answersFiberRefusalsBeforeRoutingInPlainText(t *testing.T) {
 			response := sendRawRequest(t, addr, tt.request)
 			require.Equal(t, tt.wantStatus, response.Code, "body: %s", response.Body)
 			assert.Empty(t, response.Header().Get(RequestIDHeader))
-			assert.True(t, strings.HasPrefix(response.Header().Get("Content-Type"), "text/plain"))
+			assert.Regexp(t, "^text/plain", response.Header().Get("Content-Type"))
 			assert.Equal(t, http.StatusText(tt.wantStatus), response.Body.String())
 		})
 	}
 }
 
-func requireReadRefusal(t *testing.T, response *testResponse, status int) errorBody {
+func TestApp_answersUnsupportedTransferEncodingInTheTmfEnvelope(t *testing.T) {
+	h := newTestAPI(t)
+	log := &recordingLogger{}
+	h.api.Log = log
+	addr := listenForRawRequests(t, h.app)
+	for _, method := range []string{http.MethodPost, "FOO"} {
+		t.Run(method, func(t *testing.T) {
+			response := sendRawRequest(t, addr, method+" "+BasePath+"/simulations HTTP/1.1\r\nHost: management\r\n"+
+				"Transfer-Encoding: gzip\r\n\r\n")
+			body := requireTmfError(t, response, http.StatusNotImplemented, CodeInternal)
+			assert.Equal(t, "Not Implemented", body.Message)
+		})
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	assert.Empty(t, log.lines)
+}
+
+func TestApp_routesRequestsAfterHTTPParsing(t *testing.T) {
+	addr := listenForRawRequests(t, newTestAPI(t).app)
+	auth := "Authorization: Bearer " + testToken(listedCaller) + "\r\n"
+
+	t.Run("16 trailer names reach authentication", func(t *testing.T) {
+		response := sendRawRequest(t, addr, "POST "+BasePath+"/simulations HTTP/1.1\r\nHost: management\r\n"+
+			"Transfer-Encoding: chunked\r\n"+
+			"Trailer: a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p\r\n\r\n"+
+			"2\r\n{}\r\n0\r\n\r\n")
+		requireTmfError(t, response, http.StatusUnauthorized, CodeUnauthorized)
+	})
+
+	t.Run("QUERY reaches the API fallback", func(t *testing.T) {
+		response := sendRawRequest(t, addr, "QUERY "+BasePath+"/domains HTTP/1.1\r\nHost: management\r\n"+auth+"\r\n")
+		requireTmfError(t, response, http.StatusNotFound, CodeNotFound)
+	})
+
+	for _, path := range []string{"/dom%61ins", "/x/../domains"} {
+		t.Run(path, func(t *testing.T) {
+			response := sendRawRequest(t, addr, "GET "+BasePath+path+" HTTP/1.1\r\nHost: management\r\n"+auth+"\r\n")
+			var domains DomainList
+			decode(t, response, http.StatusOK, &domains)
+			assert.NotEmpty(t, domains.Items)
+			assert.Regexp(t, requestIDPattern, response.Header().Get(RequestIDHeader))
+		})
+	}
+}
+
+func requireTmfError(t *testing.T, response *testResponse, status int, code errs.ErrorCode) errorBody {
 	t.Helper()
 	assert.Equal(t, "application/json", response.Header().Get("Content-Type"))
-	body := requireError(t, response, status, CodeInvalidRequest)
+	assert.Equal(t, "nosniff", response.Header().Get(fiber.HeaderXContentTypeOptions))
+	body := requireError(t, response, status, code)
 	assert.Equal(t, "NC.TMFErrorResponse.v1.0", body.Type)
 	assert.Equal(t, strconv.Itoa(status), body.Status)
 	return body

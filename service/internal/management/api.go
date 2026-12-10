@@ -5,6 +5,8 @@ import (
 	// For the //go:embed of the OpenAPI document below.
 	_ "embed"
 	"encoding/json"
+	"fmt"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -121,7 +123,11 @@ type DomainList struct {
 func (a *API) Register(router fiber.Router) {
 	group := router.Group(BasePath)
 	group.Use(withRequestID)
-	group.Use(recover.New())
+	group.Use(recover.New(recover.Config{
+		PanicHandler: func(_ fiber.Ctx, value any) error {
+			return fmt.Errorf("recovered panic: %v\n%s", value, debug.Stack())
+		},
+	}))
 	group.Use(a.withIdentity())
 	group.Use(withDeadline)
 

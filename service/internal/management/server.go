@@ -13,7 +13,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	fiberserver "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3"
-	fibererrors "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/errors"
 	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/utils"
@@ -60,13 +59,9 @@ func NewApp(api *API) (*fiber.App, error) {
 		ReadTimeout:  DefaultReadTimeout,
 		WriteTimeout: DefaultWriteTimeout,
 		IdleTimeout:  DefaultIdleTimeout,
-		// The guard in decodeJSON runs after the body is already in memory, so
-		// it cannot be the limit; fiber's own default is 4 MiB, which would
-		// make the check decorative and answer an oversized body as RLS-0500,
-		// an internal fault. Bounding it here makes the two agree.
-		BodyLimit: maxRequestBody,
-		// Format request-read failures and pass handler errors to the platform.
-		ErrorHandler: managementErrorHandler(),
+		// Bound the body before decodeJSON receives it.
+		BodyLimit:    maxRequestBody,
+		ErrorHandler: managementErrorHandler(api),
 	}).Process()
 	if err != nil {
 		return nil, fmt.Errorf("build the management app: %w", err)
@@ -154,38 +149,78 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// managementErrorHandler formats Fiber's client errors with service-written
-// messages because parser errors can contain raw request headers.
-func managementErrorHandler() fiber.ErrorHandler {
-	fallback := fibererrors.DefaultErrorHandler(CodeInternal)
+const internalErrorMessage = "an internal error prevented the request from completing. Check the service logs for this X-Request-Id."
+
+// managementErrorHandler adopts a request ID when middleware did not check it
+// and renders every error in the TMF envelope. Read failures use fixed
+// messages, and an oversized body maps from 413 to 400. Middleware and handler
+// errors retain their client status and authentication challenge. Unexpected
+// service errors are logged with the request ID and return a generic message.
+func managementErrorHandler(api *API) fiber.ErrorHandler {
 	return func(c fiber.Ctx, err error) error {
-		// Fiber skips middleware replay if it fails to read a request whose
-		// method is unknown. The error handler supplies its request id.
-		if requestIDOf(c) == "" {
+		statusAtRequestIDCheck, idChecked := c.Locals(requestIDStatusKey{}).(int)
+		if !idChecked {
 			adoptRequestID(c)
 		}
 
-		var failure *fiber.Error
-		if !errors.As(err, &failure) || failure.Code < http.StatusBadRequest || failure.Code >= http.StatusInternalServerError {
-			return fallback(c, err)
+		var failure *apiError
+		if errors.As(err, &failure) {
+			return failure.Handle(c)
 		}
-		status := failure.Code
-		var message string
-		switch status {
-		case http.StatusRequestEntityTooLarge:
-			message = fmt.Sprintf("the request body is larger than the %d bytes this API accepts", maxRequestBody)
-			status = http.StatusBadRequest
-		case http.StatusRequestHeaderFieldsTooLarge:
-			message = fmt.Sprintf("the request line and headers are larger than the %d bytes this API accepts", c.App().Config().ReadBufferSize)
-		case http.StatusBadRequest:
-			message = "the request could not be parsed as HTTP/1.1"
-		default:
-			message = "the request could not be read: " + http.StatusText(status)
+
+		status := http.StatusInternalServerError
+		var fiberFailure *fiber.Error
+		if errors.As(err, &fiberFailure) {
+			if fiberFailure.Code >= 400 && fiberFailure.Code < 600 {
+				status = fiberFailure.Code
+				// Fiber seeds the status before invoking middleware on a read
+				// failure. The request ID check records it before routing.
+				if status == c.Response().StatusCode() && (!idChecked || statusAtRequestIDCheck == status) {
+					return requestReadError(c, status).Handle(c)
+				}
+			}
+			if status < http.StatusInternalServerError {
+				code := CodeInvalidRequest
+				switch status {
+				case http.StatusUnauthorized:
+					code = CodeUnauthorized
+				case http.StatusForbidden:
+					code = CodeForbidden
+				case http.StatusNotFound:
+					code = CodeNotFound
+				}
+				response := errorf(code, http.StatusText(status))
+				response.statusOverride = status
+				return response.Handle(c)
+			}
 		}
-		response := invalid(message)
+
+		api.Log.ErrorC(c.Context(), "management API request failed error=%+v", err)
+		response := errorf(CodeInternal, internalErrorMessage)
 		response.statusOverride = status
 		return response.Handle(c)
 	}
+}
+
+func requestReadError(c fiber.Ctx, status int) *apiError {
+	var response *apiError
+	switch status {
+	case http.StatusRequestEntityTooLarge:
+		response = invalid(fmt.Sprintf("the request body is larger than the %d bytes this API accepts", maxRequestBody))
+		status = http.StatusBadRequest
+	case http.StatusRequestHeaderFieldsTooLarge:
+		response = invalid(fmt.Sprintf("the request line and headers are larger than the %d bytes this API accepts", c.App().Config().ReadBufferSize))
+	case http.StatusBadRequest:
+		response = invalid("the request could not be parsed as HTTP/1.1")
+	default:
+		if status < http.StatusInternalServerError {
+			response = invalid("the request could not be read: " + http.StatusText(status))
+		} else {
+			response = errorf(CodeInternal, http.StatusText(status))
+		}
+	}
+	response.statusOverride = status
+	return response
 }
 
 // listen opens the socket, honoring the platform's TLS configuration: a
