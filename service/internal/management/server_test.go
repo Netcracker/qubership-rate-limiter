@@ -1,12 +1,10 @@
 package management
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -111,54 +109,36 @@ func TestErrorHandler_answersAnOversizedBodyAsABadRequest(t *testing.T) {
 	assert.Equal(t, CodeInvalidRequest.Code, body.Code, "body: %s", raw)
 }
 
-// The refusal of an oversized body carries a request id like every other
-// answer, in the header and in meta.requestId: the caller's own when it sent
-// one, a fresh one otherwise. fasthttp refuses such a body while it reads it,
-// and the refusal used to carry no id. The app serves a real listener here,
-// since app.Test fails on such a request in the client half.
+// An oversized body gets a request ID whether Fiber replays the middleware
+// for the method or goes directly to the error handler.
 func TestApp_answersAnOversizedBodyWithARequestID(t *testing.T) {
-	h := newTestAPI(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	go func() { _ = h.app.Listener(listener) }()
-	t.Cleanup(func() { _ = h.app.Shutdown() })
+	addr := listenForRawRequests(t, newTestAPI(t).app)
 	path := BasePath + "/domains/" + testDomain + "/counter-resets"
 
-	for name, sent := range map[string]string{"without an id": "", "with an id": "e2e-oversized-1"} {
-		t.Run(name, func(t *testing.T) {
-			// The headers alone: fasthttp refuses on the declared length, and
-			// a client still writing the body would see the connection close
-			// under it instead of the answer.
-			conn, err := net.Dial("tcp", listener.Addr().String())
-			require.NoError(t, err)
-			defer func() { _ = conn.Close() }()
-			head := "POST " + path + " HTTP/1.1\r\nHost: management\r\n" +
-				"Content-Type: application/json\r\n" +
-				"Authorization: Bearer " + testToken(listedCaller) + "\r\n" +
+	tests := []struct {
+		name, method, path, sentID, wantID string
+	}{
+		{name: "known method without an id", method: http.MethodPost, path: path},
+		{name: "known method with an id", method: http.MethodPost, path: path, sentID: "oversized-1", wantID: "oversized-1"},
+		{name: "known method with an invalid id", method: http.MethodPost, path: path, sentID: "invalid id"},
+		{name: "unknown method without an id", method: "FOO", path: path},
+		{name: "unknown method with an id", method: "FOO", path: path, sentID: "oversized-2", wantID: "oversized-2"},
+		{name: "outside the API prefix", method: http.MethodPost, path: "/unmatched"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Fiber rejects the declared length before reading any body.
+			request := tt.method + " " + tt.path + " HTTP/1.1\r\nHost: management\r\n" +
 				"Content-Length: " + strconv.Itoa(maxRequestBody+1) + "\r\n"
-			if sent != "" {
-				head += RequestIDHeader + ": " + sent + "\r\n"
+			if tt.sentID != "" {
+				request += RequestIDHeader + ": " + tt.sentID + "\r\n"
 			}
-			_, err = conn.Write([]byte(head + "\r\n"))
-			require.NoError(t, err)
-
-			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
-			require.NoError(t, err)
-			defer func() { _ = response.Body.Close() }()
-			raw, err := io.ReadAll(response.Body)
-			require.NoError(t, err)
-
-			require.Equal(t, http.StatusBadRequest, response.StatusCode, "body: %s", raw)
-			assert.Equal(t, "application/json", response.Header.Get("Content-Type"), "Content-Type")
-			var body errorBody
-			require.NoError(t, json.Unmarshal(raw, &body), "body: %s", raw)
-			assert.Equal(t, "NC.TMFErrorResponse.v1.0", body.Type, "body: %s", raw)
-			assert.Equal(t, strconv.Itoa(http.StatusBadRequest), body.Status, "body: %s", raw)
-			id := response.Header.Get(RequestIDHeader)
-			assert.NotEmpty(t, id, "the %s header", RequestIDHeader)
-			assert.Equal(t, id, body.Meta.RequestID, "meta.requestId")
-			if sent != "" {
-				assert.Equal(t, sent, id, "the id the caller sent")
+			response := sendRawRequest(t, addr, request+"\r\n")
+			body := requireReadRefusal(t, response, http.StatusBadRequest)
+			if tt.wantID != "" {
+				assert.Equal(t, tt.wantID, body.Meta.RequestID)
+			} else {
+				assert.Regexp(t, requestIDPattern, body.Meta.RequestID)
 			}
 		})
 	}

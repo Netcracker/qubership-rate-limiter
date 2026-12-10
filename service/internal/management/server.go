@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -64,9 +65,7 @@ func NewApp(api *API) (*fiber.App, error) {
 		// make the check decorative and answer an oversized body as RLS-0500,
 		// an internal fault. Bounding it here makes the two agree.
 		BodyLimit: maxRequestBody,
-		// Anything a handler did not answer itself lands here: a panic the
-		// recovery middleware turned into an error, or a route the router
-		// refused. RLS-0500 is the code such an error is reported under.
+		// Format request-read failures and pass handler errors to the platform.
 		ErrorHandler: managementErrorHandler(),
 	}).Process()
 	if err != nil {
@@ -75,10 +74,8 @@ func NewApp(api *API) (*fiber.App, error) {
 
 	api.Register(app)
 
-	// This app serves nothing but the management API, so a path outside it is a
-	// mistake worth answering in the same envelope as everything else rather
-	// than with the router's plain-text default. It is registered last, after
-	// every route, which is what makes it the fallback.
+	// Answer unmatched paths that reach the router in the TMF envelope.
+	// Register this after every route so it serves as the fallback.
 	app.Use(withRequestID, func(c fiber.Ctx) error {
 		return notFound("no endpoint serves " + c.Method() + " on this path")
 	})
@@ -157,27 +154,37 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// managementErrorHandler answers what no handler answered itself.
-//
-// Almost all of it is the platform's default under RLS-0500, which is what an
-// unhandled error is. The exception is the body limit: fasthttp cuts an
-// oversized body before any handler runs, and reporting that as an internal
-// fault would tell a client branching on codes that the server broke, when what
-// happened is that its request was too large.
+// managementErrorHandler formats Fiber's client errors with service-written
+// messages because parser errors can contain raw request headers.
 func managementErrorHandler() fiber.ErrorHandler {
 	fallback := fibererrors.DefaultErrorHandler(CodeInternal)
 	return func(c fiber.Ctx, err error) error {
-		// A request with a method the router does not know, refused while
-		// fasthttp read it, reaches here without the middleware chain having
-		// run, so without the id every answer of this API carries.
+		// Fiber skips middleware replay if it fails to read a request whose
+		// method is unknown. The error handler supplies its request id.
 		if requestIDOf(c) == "" {
 			adoptRequestID(c)
 		}
-		if errors.Is(err, fiber.ErrRequestEntityTooLarge) {
-			return invalid(fmt.Sprintf(
-				"the request body is larger than the %d bytes this API accepts", maxRequestBody)).Handle(c)
+
+		var failure *fiber.Error
+		if !errors.As(err, &failure) || failure.Code < http.StatusBadRequest || failure.Code >= http.StatusInternalServerError {
+			return fallback(c, err)
 		}
-		return fallback(c, err)
+		status := failure.Code
+		var message string
+		switch status {
+		case http.StatusRequestEntityTooLarge:
+			message = fmt.Sprintf("the request body is larger than the %d bytes this API accepts", maxRequestBody)
+			status = http.StatusBadRequest
+		case http.StatusRequestHeaderFieldsTooLarge:
+			message = fmt.Sprintf("the request line and headers are larger than the %d bytes this API accepts", c.App().Config().ReadBufferSize)
+		case http.StatusBadRequest:
+			message = "the request could not be parsed as HTTP/1.1"
+		default:
+			message = "the request could not be read: " + http.StatusText(status)
+		}
+		response := invalid(message)
+		response.statusOverride = status
+		return response.Handle(c)
 	}
 }
 

@@ -93,6 +93,10 @@ const (
 type apiError struct {
 	*errs.ErrCodeError
 
+	// statusOverride preserves a specific HTTP rejection status when the
+	// catalog code would otherwise use its default status.
+	statusOverride int
+
 	// fields names the request fields a validation error is about, so a form
 	// can mark them instead of showing one message over the whole dialog.
 	fields []string
@@ -213,6 +217,9 @@ func (e *apiError) meta(requestID string) *map[string]any {
 
 // status is the HTTP status this error is answered with.
 func (e *apiError) status() int {
+	if e.statusOverride != 0 {
+		return e.statusOverride
+	}
 	if status, known := statuses[e.GetErrorCode().Code]; known {
 		return status
 	}

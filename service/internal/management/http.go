@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -19,14 +20,13 @@ import (
 
 // RequestIDHeader carries the correlation id.
 //
-// It is a global contract of this API: optional on the request, mandatory on
-// every response, and the same value is in meta.requestId of every error body
-// and in every log line the API writes for the request, the audit journal line
-// of a mutation among them. A refused request writes no line at the default log
-// level. It is what a person quotes when asking what happened.
+// It is optional on the request and mandatory on responses the API writes.
+// The same value is in meta.requestId of the API's error bodies and in its
+// request logs, including mutation audit lines. A 4xx refusal writes no line
+// at the default log level, so its ID is available in the response.
 //
 // The platform owns all of that. Its context propagation reads the header or
-// generates a value, puts it on every response, and prints it beside every log
+// generates a value, puts it on the response, and prints it beside every log
 // line. This package therefore neither generates ids nor writes the header on a
 // normal request. What is left here is the one rule the propagation does not
 // have: a value outside the log-safe pattern is refused rather than passed
@@ -60,8 +60,17 @@ const localSubject = "ratelimit.subject"
 // the refusal path touches either, and it replaces both, so the caller's value
 // never reaches a log line or a response header.
 func withRequestID(c fiber.Ctx) error {
-	if id := c.Get(RequestIDHeader); id != "" && !requestIDPattern.MatchString(id) {
+	id := c.Get(RequestIDHeader)
+	invalidID := id != "" && !requestIDPattern.MatchString(id)
+	if invalidID {
 		replaceRequestID(c)
+	}
+	// Fiber seeds the response status before replaying middleware for a read
+	// failure. Leave that failure to the error handler after setting its id.
+	if c.Response().StatusCode() >= http.StatusBadRequest {
+		return nil
+	}
+	if invalidID {
 		return invalid("the "+RequestIDHeader+" header does not match "+requestIDPattern.String(),
 			RequestIDHeader)
 	}

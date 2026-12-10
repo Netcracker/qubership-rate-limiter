@@ -415,7 +415,7 @@ func (h *testAPI) clock(t *testing.T) *time.Time {
 func (h *testAPI) send(t *testing.T, request *http.Request) *testResponse {
 	t.Helper()
 
-	// A negative timeout disables the test client's own deadline: these calls
+	// A zero timeout disables the test client's own deadline: these calls
 	// talk to an in-process store, and a deadline here would only add flakes.
 	response, err := h.app.Test(request, fiber.TestConfig{Timeout: 0})
 	require.NoError(t, err)
