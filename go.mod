@@ -13,7 +13,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.1
-	github.com/netcracker/qubership-core-lib-go-error-handling/v3 v3.8.0
+	github.com/netcracker/qubership-core-lib-go-error-handling/v3 v3.8.1
 	github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0
 	github.com/netcracker/qubership-core-lib-go/v3 v3.16.1
 	github.com/netcracker/qubership-rate-limiter/engine v0.0.0-00010101000000-000000000000
