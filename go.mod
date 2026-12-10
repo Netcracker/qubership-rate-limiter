@@ -12,10 +12,10 @@ require (
 	github.com/gofiber/fiber/v2 v2.52.16
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
-	github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.0
+	github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.1
 	github.com/netcracker/qubership-core-lib-go-error-handling/v3 v3.8.0
 	github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0
-	github.com/netcracker/qubership-core-lib-go/v3 v3.16.0
+	github.com/netcracker/qubership-core-lib-go/v3 v3.16.1
 	github.com/netcracker/qubership-rate-limiter/engine v0.0.0-00010101000000-000000000000
 	github.com/onsi/ginkgo/v2 v2.36.0
 	github.com/onsi/gomega v1.45.0
@@ -66,7 +66,7 @@ require (
 	github.com/go-openapi/swag/stringutils v0.27.1 // indirect
 	github.com/go-openapi/swag/typeutils v0.27.1 // indirect
 	github.com/go-openapi/swag/yamlutils v0.27.1 // indirect
-	github.com/go-pkgz/expirable-cache/v3 v3.2.0 // indirect
+	github.com/go-pkgz/expirable-cache/v3 v3.2.1 // indirect
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/gofiber/adaptor/v2 v2.2.1 // indirect
