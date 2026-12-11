@@ -16,6 +16,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	errs "github.com/netcracker/qubership-core-lib-go-error-handling/v3/errors"
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/baseproviders/xrequestid"
+	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxmanager"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,6 +99,8 @@ func TestApp_boundsTheRequestBodyAtItsOwnLimit(t *testing.T) {
 }
 
 func TestWithRequestID_stopsBeforeLaterMiddlewareOnReadFailures(t *testing.T) {
+	ctxmanager.Register([]ctxmanager.ContextProvider{xrequestid.XRequestIdProvider{}})
+
 	tests := []struct {
 		name, id              string
 		readFailure, wantNext bool
@@ -149,6 +152,8 @@ func TestWithRequestID_stopsBeforeLaterMiddlewareOnReadFailures(t *testing.T) {
 }
 
 func TestManagementErrorHandler_classifiesAndRendersErrors(t *testing.T) {
+	ctxmanager.Register([]ctxmanager.ContextProvider{xrequestid.XRequestIdProvider{}})
+
 	const detail = "diagnostic that belongs in the logs"
 	tests := []struct {
 		name        string
@@ -236,7 +241,15 @@ func TestApp_answersRecoveredPanicsAsInternalErrors(t *testing.T) {
 	assert.Equal(t, internalErrorMessage, body.Message)
 	assert.Empty(t, response.Header().Get(fiber.HeaderWWWAuthenticate))
 	assert.NotContains(t, response.Body.String(), "verifier panicked")
-	assert.Contains(t, log.find(t, "management API request failed").message, "verifier panicked")
+	line := log.find(t, "management API request failed")
+	assert.Contains(t, line.message, "verifier panicked")
+	assert.Contains(t, line.message, `\n`)
+	assert.Contains(t, line.message, "panickingVerifier.Verify")
+	assert.NotContains(t, line.message, "\n")
+	assert.NotContains(t, line.message, "\r")
+	id, err := xrequestid.Of(line.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, body.Meta.RequestID, id.GetRequestId())
 }
 
 func TestApp_refusesDuplicateRequestIDs(t *testing.T) {

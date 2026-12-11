@@ -195,7 +195,7 @@ func managementErrorHandler(api *API) fiber.ErrorHandler {
 			}
 		}
 
-		api.Log.ErrorC(c.Context(), "management API request failed error=%+v", err)
+		api.Log.ErrorC(c.Context(), "management API request failed error=%q", fmt.Sprintf("%+v", err))
 		response := errorf(CodeInternal, internalErrorMessage)
 		response.statusOverride = status
 		return response.Handle(c)
