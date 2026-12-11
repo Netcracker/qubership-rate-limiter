@@ -43,7 +43,7 @@ jobs:
       contents: read
       pull-requests: write
       packages: write
-    uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@91f0316488bc6ab88d060261caa1ebddd6706094 # v2.7.0
+    uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@53f308eec01d98ba6b3458e03678315fe12cfd3b # v2.8.0
     with:
       # Pinned to the root on purpose: module discovery would also run the
       # workflow's envtest step for engine/, and that step hard-fails on a
@@ -116,7 +116,7 @@ jobs:
     # the latency budget assumes.
     services:
       redis:
-        image: redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+        image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - 6379:6379
         options: >-
@@ -182,7 +182,7 @@ jobs:
     # on every PR.
     services:
       redis:
-        image: redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+        image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - 6379:6379
         options: >-

@@ -345,7 +345,7 @@ jobs:
       - name: Email the e2e report
         if: failure() && vars.EMAIL_TO != ''
         continue-on-error: true
-        uses: netcracker/qubership-workflow-hub/actions/email-action@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+        uses: netcracker/qubership-workflow-hub/actions/email-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         env:
           EMAIL_SMTP_HOST: ${{ vars.EMAIL_SMTP_HOST }}
           EMAIL_SMTP_PORT: ${{ vars.EMAIL_SMTP_PORT }}
