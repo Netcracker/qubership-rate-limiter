@@ -290,12 +290,13 @@ func TestApp_answersAnOversizedBodyWithARequestID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Fiber rejects the declared length before reading any body.
-			request := tt.method + " " + tt.path + " HTTP/1.1\r\nHost: management\r\n" +
-				"Content-Length: " + strconv.Itoa(maxRequestBody+1) + "\r\n"
+			var request strings.Builder
+			fmt.Fprintf(&request, "%s %s HTTP/1.1\r\nHost: management\r\nContent-Length: %d\r\n", tt.method, tt.path, maxRequestBody+1)
 			for _, id := range tt.sentIDs {
-				request += RequestIDHeader + ": " + id + "\r\n"
+				fmt.Fprintf(&request, "%s: %s\r\n", RequestIDHeader, id)
 			}
-			response := sendRawRequest(t, addr, request+"\r\n")
+			request.WriteString("\r\n")
+			response := sendRawRequest(t, addr, request.String())
 			body := requireTmfError(t, response, http.StatusBadRequest, CodeInvalidRequest)
 			if tt.wantID != "" {
 				assert.Equal(t, tt.wantID, body.Meta.RequestID)
