@@ -1,9 +1,9 @@
 module github.com/netcracker/qubership-rate-limiter
 
-go 1.26.11
+go 1.27.0
 
 require (
-	github.com/MicahParks/jwkset v0.12.0
+	github.com/MicahParks/jwkset v0.13.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261212014253-3d579a1d6913
 	github.com/fsnotify/fsnotify v1.10.1
