@@ -32,11 +32,16 @@ info:
     travel as a JSON body in the counter-resets action instead - a URL is
     the wrong place for a thousand client ids.
 
-    Errors: every non-2xx the SERVICE forms is NC.TMFErrorResponse.v1.0 (see the TmfErrorResponse schema); clients branch on `code`, never on prose. The service answers an invalid or expired token itself, as RLS-0401. A refusal the mesh or a gateway writes before a request reaches the service has its own format - never parse an arbitrary 401 or 403 as TMF, and do not expect X-Request-Id on one.
+    API errors use NC.TMFErrorResponse.v1.0 (see TmfErrorResponse). Clients branch on the code.
+    An unsupported Transfer-Encoding returns HTTP 501 with RLS-0500.
+    Before routing, the listener returns plain-text HTTP 501 for unrecognized methods and HTTP 431
+    when a Trailer header names more than 16 fields. These refusals carry no X-Request-Id.
+    A mesh or gateway can also refuse a request before it reaches the API, using its own format.
+
     Catalog:
-    * RLS-0400 - invalid request (query, body, cursor, header patterns; a body over 1 MiB, 1048576 bytes; a body
-      sent with a Content-Encoding other than identity; on GET /rules, GET /counters, and DELETE /counters, a query
-      parameter the endpoint does not define)
+    * RLS-0400 - invalid request (HTTP parsing, including HTTP 431 for a request line and headers that exceed
+      the read buffer, which defaults to 10 KiB or 10240 bytes; query, body, cursor, or header validation;
+      a body over 1 MiB or 1048576 bytes; a Content-Encoding other than identity)
     * RLS-0401 - authentication required
     * RLS-0403 - access denied
     * RLS-0404 - unknown resource (domain, rule, window)
@@ -53,7 +58,11 @@ info:
     * RLS-0504 - token verification unavailable: the service cannot verify
       tokens yet, so it refuses every request until it can
 
-    Traceability: every response the service forms carries the X-Request-Id header - a caller-supplied value round-trips, an absent one is generated - and the same id is in the meta.requestId of every error body and in every log line the service writes for the request: the audit journal line of a mutation and the error line of a failure inside the service or its store. A refusal (401, 403, or another 4xx) writes no line at the default log level, so its id is in the response alone. Quote it when asking what happened.
+    The API returns X-Request-Id in the response header and in meta.requestId on TMF errors.
+    Send at most one X-Request-Id header. A valid ID round-trips. The API generates an ID when the header
+    is absent, repeated, or invalid. The same ID appears in mutation audit lines
+    and in error logs for failures inside the API or its store. Client refusals carry the ID in the response
+    alone at the default log level.
 servers:
 - url: /ratelimit/v1
 security:
@@ -1999,12 +2008,11 @@ components:
       name: X-Request-Id
       in: header
       required: false
-      description: 'Caller-supplied request id; it round-trips into the X-Request-Id
-        response header and ties the call to the operator log, the audit journal,
-        and meta.requestId of error bodies. Absent, the server generates one. Values
-        outside the pattern are refused (RLS-0400), never sanitized: the id lands
-        verbatim in logs and the audit journal, so only log-safe characters are
-        admitted.'
+      description: |
+        Send at most one X-Request-Id header. A valid ID appears in the response header,
+        meta.requestId on TMF errors, and any request logs. The API generates an ID if
+        the header is absent, repeated, or invalid. On a request the listener can read,
+        duplicate headers or values outside the pattern return RLS-0400.
       schema:
         type: string
         minLength: 1

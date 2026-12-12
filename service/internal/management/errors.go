@@ -87,11 +87,14 @@ const (
 //
 // It is an error a handler returns rather than a response a handler writes,
 // which keeps the status, the request id, and the challenge header in one
-// place. The platform's error handler calls Handle on any error that offers it,
-// so this is also how the catalog's codes reach the wire in the TMF envelope
-// every service of the platform answers with.
+// place. The management error handler calls Handle to write the catalog code
+// in the platform's TMF envelope.
 type apiError struct {
 	*errs.ErrCodeError
+
+	// statusOverride preserves a specific HTTP rejection status when the
+	// catalog code would otherwise use its default status.
+	statusOverride int
 
 	// fields names the request fields a validation error is about, so a form
 	// can mark them instead of showing one message over the whole dialog.
@@ -213,6 +216,9 @@ func (e *apiError) meta(requestID string) *map[string]any {
 
 // status is the HTTP status this error is answered with.
 func (e *apiError) status() int {
+	if e.statusOverride != 0 {
+		return e.statusOverride
+	}
 	if status, known := statuses[e.GetErrorCode().Code]; known {
 		return status
 	}
@@ -223,9 +229,7 @@ func (e *apiError) status() int {
 //
 // Every non-2xx body this service forms has this shape, so a client parses one
 // thing. The request id goes into meta and into the header, so the value a
-// person quotes is the value in the log. Returning nil tells the platform's
-// error handler the error is answered, which also keeps it from logging a
-// detail that came from the caller.
+// person quotes is the value in the log when the service records one.
 func (e *apiError) Handle(c fiber.Ctx) error {
 	status := e.status()
 	if e.GetErrorCode() == CodeUnauthorized {

@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 
 	fiberserver "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3"
-	fibererrors "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/errors"
 	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/utils"
@@ -59,15 +59,9 @@ func NewApp(api *API) (*fiber.App, error) {
 		ReadTimeout:  DefaultReadTimeout,
 		WriteTimeout: DefaultWriteTimeout,
 		IdleTimeout:  DefaultIdleTimeout,
-		// The guard in decodeJSON runs after the body is already in memory, so
-		// it cannot be the limit; fiber's own default is 4 MiB, which would
-		// make the check decorative and answer an oversized body as RLS-0500,
-		// an internal fault. Bounding it here makes the two agree.
-		BodyLimit: maxRequestBody,
-		// Anything a handler did not answer itself lands here: a panic the
-		// recovery middleware turned into an error, or a route the router
-		// refused. RLS-0500 is the code such an error is reported under.
-		ErrorHandler: managementErrorHandler(),
+		// Bound the body before decodeJSON receives it.
+		BodyLimit:    maxRequestBody,
+		ErrorHandler: managementErrorHandler(api),
 	}).Process()
 	if err != nil {
 		return nil, fmt.Errorf("build the management app: %w", err)
@@ -75,10 +69,8 @@ func NewApp(api *API) (*fiber.App, error) {
 
 	api.Register(app)
 
-	// This app serves nothing but the management API, so a path outside it is a
-	// mistake worth answering in the same envelope as everything else rather
-	// than with the router's plain-text default. It is registered last, after
-	// every route, which is what makes it the fallback.
+	// Answer unmatched paths that reach the router in the TMF envelope.
+	// Register this after every route so it serves as the fallback.
 	app.Use(withRequestID, func(c fiber.Ctx) error {
 		return notFound("no endpoint serves " + c.Method() + " on this path")
 	})
@@ -157,28 +149,78 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// managementErrorHandler answers what no handler answered itself.
-//
-// Almost all of it is the platform's default under RLS-0500, which is what an
-// unhandled error is. The exception is the body limit: fasthttp cuts an
-// oversized body before any handler runs, and reporting that as an internal
-// fault would tell a client branching on codes that the server broke, when what
-// happened is that its request was too large.
-func managementErrorHandler() fiber.ErrorHandler {
-	fallback := fibererrors.DefaultErrorHandler(CodeInternal)
+const internalErrorMessage = "an internal error prevented the request from completing. Check the service logs for this X-Request-Id."
+
+// managementErrorHandler adopts a request ID when middleware did not check it
+// and renders every error in the TMF envelope. Read failures use fixed
+// messages, and an oversized body maps from 413 to 400. Middleware and handler
+// errors retain their client status and authentication challenge. Unexpected
+// service errors are logged with the request ID and return a generic message.
+func managementErrorHandler(api *API) fiber.ErrorHandler {
 	return func(c fiber.Ctx, err error) error {
-		// A request with a method the router does not know, refused while
-		// fasthttp read it, reaches here without the middleware chain having
-		// run, so without the id every answer of this API carries.
-		if requestIDOf(c) == "" {
+		statusAtRequestIDCheck, idChecked := c.Locals(requestIDStatusKey{}).(int)
+		if !idChecked {
 			adoptRequestID(c)
 		}
-		if errors.Is(err, fiber.ErrRequestEntityTooLarge) {
-			return invalid(fmt.Sprintf(
-				"the request body is larger than the %d bytes this API accepts", maxRequestBody)).Handle(c)
+
+		var failure *apiError
+		if errors.As(err, &failure) {
+			return failure.Handle(c)
 		}
-		return fallback(c, err)
+
+		status := http.StatusInternalServerError
+		var fiberFailure *fiber.Error
+		if errors.As(err, &fiberFailure) {
+			if fiberFailure.Code >= 400 && fiberFailure.Code < 600 {
+				status = fiberFailure.Code
+				// Fiber seeds the status before invoking middleware on a read
+				// failure. The request ID check records it before routing.
+				if status == c.Response().StatusCode() && (!idChecked || statusAtRequestIDCheck == status) {
+					return requestReadError(c, status).Handle(c)
+				}
+			}
+			if status < http.StatusInternalServerError {
+				code := CodeInvalidRequest
+				switch status {
+				case http.StatusUnauthorized:
+					code = CodeUnauthorized
+				case http.StatusForbidden:
+					code = CodeForbidden
+				case http.StatusNotFound:
+					code = CodeNotFound
+				}
+				response := errorf(code, http.StatusText(status))
+				response.statusOverride = status
+				return response.Handle(c)
+			}
+		}
+
+		api.Log.ErrorC(c.Context(), "management API request failed error=%q", fmt.Sprintf("%+v", err))
+		response := errorf(CodeInternal, internalErrorMessage)
+		response.statusOverride = status
+		return response.Handle(c)
 	}
+}
+
+func requestReadError(c fiber.Ctx, status int) *apiError {
+	var response *apiError
+	switch status {
+	case http.StatusRequestEntityTooLarge:
+		response = invalid(fmt.Sprintf("the request body is larger than the %d bytes this API accepts", maxRequestBody))
+		status = http.StatusBadRequest
+	case http.StatusRequestHeaderFieldsTooLarge:
+		response = invalid(fmt.Sprintf("the request line and headers are larger than the %d bytes this API accepts", c.App().Config().ReadBufferSize))
+	case http.StatusBadRequest:
+		response = invalid("the request could not be parsed as HTTP/1.1")
+	default:
+		if status < http.StatusInternalServerError {
+			response = invalid("the request could not be read: " + http.StatusText(status))
+		} else {
+			response = errorf(CodeInternal, http.StatusText(status))
+		}
+	}
+	response.statusOverride = status
+	return response
 }
 
 // listen opens the socket, honoring the platform's TLS configuration: a
