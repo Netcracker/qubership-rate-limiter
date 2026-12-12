@@ -11,9 +11,9 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
-	fiberserver "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2"
-	fibererrors "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2/errors"
-	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2/security"
+	fiberserver "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3"
+	fibererrors "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/errors"
+	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/utils"
 )
