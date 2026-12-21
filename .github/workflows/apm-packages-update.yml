@@ -71,7 +71,7 @@ jobs:
           persist-credentials: false
 
       - name: Run apm-packages-update action
-        uses: netcracker/qubership-workflow-hub/actions/apm-packages-update@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
+        uses: netcracker/qubership-workflow-hub/actions/apm-packages-update@2ce06b6025299e677e945f75bd627b13e6b82e49 # v3.2.0
         with:
           branch: ${{ env.BRANCH }}
           debug: ${{ env.DEBUG }}
