@@ -8,20 +8,22 @@ This file is written by hand. Do not run `apm compile` here: it overwrites the f
 ## Modules
 
 - The repository has two Go modules: the root `go.mod` and `engine/go.mod`.
-- `./...` in the root does not see `engine/`. Run every Go command in both directories.
+- `./...` in the root does not see `engine/`. Run `go test ./...` and `go vet ./...` in both directories.
+  `api/manifest`, `tests/charts`, and `tests/e2e-go` belong to the root module only.
 - Packages under `service/` must not import `k8s.io/client-go` or `sigs.k8s.io/controller-runtime`.
   `make build-service` fails when the binary depends on either.
 
 ## Commands
 
-Run a command after the change in its first column. A command passes when it exits with code 0.
+Run a command after the change in its first column. A command passes when it exits with code 0, except the first
+`-update` run described under Compatibility.
 
 | After changing | Run | Passes when |
-|---|---|---|
+| --- | --- | --- |
 | Any Go code | `go test ./...`, then `cd engine && go test ./...` | both exit with code 0 |
 | Any Go code, before a commit | `make lint` | exits with code 0, no findings |
 | `operator/` or `api/` | `make setup-envtest`, then `REQUIRE_ENVTEST=1 go test ./...` | exits with code 0 |
-| `engine/` or the Redis store | `cd engine && go test ./...` with Docker or `REDIS_ADDR` | Redis suites run |
+| The Redis store or `records` | the two Redis commands below, with Docker or `REDIS_ADDR` | code 0, no Redis skip |
 | `tests/e2e-go` | `go test -tags e2e -run '^$' ./tests/e2e-go` | the package compiles, no cluster needed |
 | Gateway behavior | `make test-e2e-go E2E_NAMESPACE=<ns>` | exits with code 0 |
 | `helm-templates/`, `tests/charts` | `make helm-lint`, `make promtool`, then the chart tests below | all exit 0 |
@@ -31,7 +33,10 @@ Details that decide whether a result counts:
 
 - Without `REQUIRE_ENVTEST=1`, the envtest suites under `operator/` skip silently when the control plane binaries are
   missing, and `go test` still exits with code 0. `make setup-envtest` downloads them into `bin/` and needs internet.
-- The Redis suites skip without `REDIS_ADDR` or Docker. A run where they were skipped is not a pass for `engine/`.
+- The Redis suites skip without `REDIS_ADDR` or Docker, and without `-v` a skip is not printed. Run
+  `cd engine && go test -v -count=1 ./store/redis`, then, in the root, `go test -v -count=1 ./service/internal/records`.
+  They pass when both exit with code 0 and the output has no `--- SKIP` caused by `REDIS_ADDR` (its reason line says
+  `REDIS_ADDR is not set`).
 - `tests/e2e-go` needs a cluster with Istio ambient, the gateways, and the charts already installed. The suite installs
   nothing. Run `make test-e2e-go` only when you have such a cluster: it sets the 2 hour timeout and writes the report to
   `artifacts/`. The `E2E` workflow runs the same target on every pull request.
@@ -47,7 +52,7 @@ Edit the source, run the generator, and commit the result together with the sour
 hand.
 
 | Generated file | Source | Command |
-|---|---|---|
+| --- | --- | --- |
 | `api/v1/zz_generated.deepcopy.go` | the types in `api/v1/` | `make generate` |
 | `config/crd/bases/*.yaml` | the types in `api/v1/` | `make manifests` |
 | `config/rbac/role.yaml` | the `+kubebuilder:rbac` markers in `operator/` | `make manifests` |
@@ -75,8 +80,11 @@ yes. The rules below define what counts as breaking.
   writes, including a new field in `RateLimitPolicySpec`, takes these steps in this order:
   1. Increase `FormatVersion` in `api/manifest/manifest.go`.
   2. Add the field to `payloadSample()` in `api/manifest/manifest_test.go`.
-  3. Run `go test ./api/manifest -update` once.
-  4. Keep the golden files of the previous version in `api/manifest/testdata` and delete the older ones.
+  3. Delete the golden files older than the previous version from `api/manifest/testdata`. Keep the previous one.
+  4. Run `go test ./api/manifest -update` once. This first run exits with an error in
+     `TestDecode_readsEverySupportedVersion`, because the golden of the new version did not exist yet. It still writes
+     the new goldens. Any other failure in this run is a real one.
+  5. Run `go test ./api/manifest` without the flag. It passes when it exits with code 0.
 
   Never run `-update` to make a failing test pass. A failing golden test means the format changed by accident.
 - **Helm values** in `values.yaml` and `values.schema.json` of `helm-templates/rate-limiter` and
@@ -85,7 +93,8 @@ yes. The rules below define what counts as breaking.
 - **Metric and label names**, defined in `internal/metrics`: do not rename them. The dashboard and the alerts read
   them. Add a new metric to the table in `docs/helm-chart.md`, section "Metrics: the naming contract".
 - **Alert names** in `helm-templates/*/templates/PrometheusRule.yaml`: do not rename them. A new alert needs a test
-  group in `tests/charts/testdata` and a row in `docs/helm-chart.md`.
+  group in `tests/charts/testdata`, a row in `docs/helm-chart.md`, an entry in `alertsOf`, and its severity in the table
+  of `TestCharts_labelEachAlertWithItsSeverity`, both in `tests/charts/alerts_test.go`.
 
 ## Tests
 
