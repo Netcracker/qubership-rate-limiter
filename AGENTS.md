@@ -76,15 +76,24 @@ yes. The rules below define what counts as breaking.
 - **CRD, `api/v1/`:** fields are only added, and a new field is optional. Do not remove or rename a field. Do not
   tighten a bound or a validation rule: rules are only relaxed.
 - **Rate limit config, `api/manifest`:** the operator writes it and the service reads it with a strict decoder, so a
-  service of the previous version refuses a config with a field it does not know. Any change to what the operator
-  writes, including a new field in `RateLimitPolicySpec`, takes these steps in this order:
+  service of the previous version refuses a config with a field it does not know. Fields of `Manifest`, `Domain`, and
+  the payload are only added. Removing or renaming one is breaking: stop and ask. After a yes, the old field stays in
+  the struct under its old JSON name for one more version (see the comment above `FormatVersion` in
+  `api/manifest/manifest.go`). Any change to what the operator writes, including a new field in `RateLimitPolicySpec`,
+  takes these steps in this order:
   1. Increase `FormatVersion` in `api/manifest/manifest.go`.
   2. Add the field to `payloadSample()` in `api/manifest/manifest_test.go`.
   3. Delete the golden files older than the previous version from `api/manifest/testdata`. Keep the previous one.
-  4. Run `go test ./api/manifest -update` once. This first run exits with an error in
+  4. Two tests hard-code a version that `SupportedVersions()` stops listing, so replace it with the oldest supported
+     version, which is the previous `FormatVersion`: in `api/manifest/manifest_test.go`,
+     `TestDecode_refusesAManifestWithoutDomains` decodes `"formatVersion": 1`, and in
+     `service/internal/config/config_test.go` the case "a field the manifest does not define" of
+     `TestRead_refusesAReadingItCannotApplyWhole` writes `"formatVersion": 1` and expects `version: 1`. Change both
+     the written version and the expected `version`. Without this, Decode refuses the old version first.
+  5. Run `go test ./api/manifest -update` once. This first run exits with an error in
      `TestDecode_readsEverySupportedVersion`, because the golden of the new version did not exist yet. It still writes
      the new goldens. Any other failure in this run is a real one.
-  5. Run `go test ./api/manifest` without the flag. It passes when it exits with code 0.
+  6. Run `go test ./api/manifest`, then `go test ./...` in the root. They pass when both exit with code 0.
 
   Never run `-update` to make a failing test pass. A failing golden test means the format changed by accident.
 - **Helm values** in `values.yaml` and `values.schema.json` of `helm-templates/rate-limiter` and
