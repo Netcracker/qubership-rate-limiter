@@ -1,5 +1,92 @@
 # Agent instructions
 
+This repository holds qubership-rate-limiter: an Envoy rate limit service, a Kubernetes operator that compiles
+`RateLimitPolicy` resources into the service's configuration, the Helm charts, and the tests of all three.
+
+This file is written by hand. Do not run `apm compile` here: it overwrites the file.
+
+## Modules
+
+- The repository has two Go modules: the root `go.mod` and `engine/go.mod`.
+- `./...` in the root does not see `engine/`. Run every Go command in both directories.
+- Packages under `service/` must not import `k8s.io/client-go` or `sigs.k8s.io/controller-runtime`.
+  `make build-service` fails when the binary depends on either.
+
+## Commands
+
+Run a command after the change in its first column. A command passes when it exits with code 0.
+
+| After changing | Run | Passes when |
+|---|---|---|
+| Any Go code | `go test ./...`, then `cd engine && go test ./...` | both exit with code 0 |
+| Any Go code, before a commit | `make lint` | exits with code 0, no findings |
+| `operator/` or `api/` | `make setup-envtest`, then `REQUIRE_ENVTEST=1 go test ./...` | exits with code 0 |
+| `engine/` or the Redis store | `cd engine && go test ./...` with Docker or `REDIS_ADDR` | Redis suites run |
+| `tests/e2e-go` | `go test -tags e2e -run '^$' ./tests/e2e-go` | the package compiles, no cluster needed |
+| Gateway behavior | `make test-e2e-go E2E_NAMESPACE=<ns>` | exits with code 0 |
+| `helm-templates/`, `tests/charts` | `make helm-lint`, `make promtool`, then the chart tests below | all exit 0 |
+| Before opening a pull request | `make test` | exits with code 0, then check `git status` |
+
+Details that decide whether a result counts:
+
+- Without `REQUIRE_ENVTEST=1`, the envtest suites under `operator/` skip silently when the control plane binaries are
+  missing, and `go test` still exits with code 0. `make setup-envtest` downloads them into `bin/` and needs internet.
+- The Redis suites skip without `REDIS_ADDR` or Docker. A run where they were skipped is not a pass for `engine/`.
+- `tests/e2e-go` needs a cluster with Istio ambient, the gateways, and the charts already installed. The suite installs
+  nothing. Run `make test-e2e-go` only when you have such a cluster: it sets the 2 hour timeout and writes the report to
+  `artifacts/`. The `E2E` workflow runs the same target on every pull request.
+- `make test` runs `generate`, `manifests`, and `fmt` first, so it can modify files. Read `git status` after it and
+  commit only the changes the task asked for.
+- The chart tests are `CHARTS_TEST_REQUIRE_HELM=1 CHARTS_TEST_REQUIRE_PROMTOOL=1 go test -count=1 ./tests/charts/`.
+  Without the two variables they skip with exit code 0 when `helm` or `promtool` is missing.
+- `go test ./api/manifest -update` is not a test run. It rewrites golden files: see Compatibility.
+
+## Generated files
+
+Edit the source, run the generator, and commit the result together with the source. Never edit a generated file by
+hand.
+
+| Generated file | Source | Command |
+|---|---|---|
+| `api/v1/zz_generated.deepcopy.go` | the types in `api/v1/` | `make generate` |
+| `config/crd/bases/*.yaml` | the types in `api/v1/` | `make manifests` |
+| `config/rbac/role.yaml` | the `+kubebuilder:rbac` markers in `operator/` | `make manifests` |
+| `helm-templates/rate-limiter-crds/templates/crd-*.yaml` | `config/crd/bases/` | `make sync-helm-crds` |
+| `api/manifest/testdata/v<N>.*` | `api/manifest` and `api/v1/` | `go test ./api/manifest -update` |
+
+- The generator is `controller-gen`. `make` installs it into `bin/` at the version in `CONTROLLER_TOOLS_VERSION`.
+- After changing `api/v1/` or an RBAC marker, run `make generate sync-helm-crds`, the command CI runs. It passes when a
+  second run changes nothing under `api`, `config/rbac`, `config/crd/bases`, and
+  `helm-templates/rate-limiter-crds/templates`.
+- The other files in `config/rbac/` are written by hand. So is the `Role.yaml` of the `rate-limiter-operator` chart:
+  after a change of RBAC markers, update it separately.
+- `go test ./api/manifest -update` is for a new `FormatVersion` only, as described under Compatibility.
+- There are no mock generators and no `go:generate` directives. Test doubles are written by hand.
+
+## Compatibility
+
+Before any breaking change, stop. Describe the change and the break to a human, and continue only after an explicit
+yes. The rules below define what counts as breaking.
+
+- **CRD, `api/v1/`:** fields are only added, and a new field is optional. Do not remove or rename a field. Do not
+  tighten a bound or a validation rule: rules are only relaxed.
+- **Rate limit config, `api/manifest`:** the operator writes it and the service reads it with a strict decoder, so a
+  service of the previous version refuses a config with a field it does not know. Any change to what the operator
+  writes, including a new field in `RateLimitPolicySpec`, takes these steps in this order:
+  1. Increase `FormatVersion` in `api/manifest/manifest.go`.
+  2. Add the field to `payloadSample()` in `api/manifest/manifest_test.go`.
+  3. Run `go test ./api/manifest -update` once.
+  4. Keep the golden files of the previous version in `api/manifest/testdata` and delete the older ones.
+
+  Never run `-update` to make a failing test pass. A failing golden test means the format changed by accident.
+- **Helm values** in `values.yaml` and `values.schema.json` of `helm-templates/rate-limiter` and
+  `helm-templates/rate-limiter-operator`: do not rename or remove a value. A new value needs a safe default, an entry in
+  the schema, and a row in `docs/helm-chart.md`.
+- **Metric and label names**, defined in `internal/metrics`: do not rename them. The dashboard and the alerts read
+  them. Add a new metric to the table in `docs/helm-chart.md`, section "Metrics: the naming contract".
+- **Alert names** in `helm-templates/*/templates/PrometheusRule.yaml`: do not rename them. A new alert needs a test
+  group in `tests/charts/testdata` and a row in `docs/helm-chart.md`.
+
 ## Tests
 
 Tests in `*_test.go` files use three stacks. Unit tests of the root module run on the Go `testing` engine with testify
@@ -12,3 +99,21 @@ Every Ginkgo `Entry` carries a description, because an entry without one is name
 The alert rule tests in `tests/charts/testdata` run through `promtool test rules`, which reports every failing test
 group of a file and names the group for an `alert_rule_test` failure but not for a `promql_expr_test` failure, so a
 `promql_expr_test` case runs in a promtool call of its own.
+
+## Commits and pull requests
+
+- Commit messages and the pull request title follow Conventional Commits: `type(scope): summary`, the scope optional.
+- Add the trailer `Assisted-by: <tool> (<model-id>)` to every commit an agent wrote or changed.
+- CI checks every commit message and the title: see `CONTRIBUTING.md`.
+- Markdown lines are at most 120 characters.
+
+## Where to read more
+
+- `README.md#develop`: build, run, and test the component from a host.
+- `docs/helm-chart.md`: chart values, metrics, and alerts.
+- `docs/ratelimitpolicy-cr-spec.md`: the `RateLimitPolicy` resource.
+- `docs/engine.md`: the `engine/` module.
+- `docs/store-contract.md`: what a counter store must guarantee.
+- `docs/management-api.md`: the management API.
+- `docs/deployment-topology.md`: how the pieces are deployed.
+- `docs/runbook.md`: operating the service and handling a version skew.
