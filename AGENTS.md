@@ -3,7 +3,9 @@
 This repository holds qubership-rate-limiter: an Envoy rate limit service, a Kubernetes operator that compiles
 `RateLimitPolicy` resources into the service's configuration, the Helm charts, and the tests of all three.
 
-This file is written by hand. Do not run `apm compile` here: it overwrites the file.
+This file is written by hand and is its own source: this repository has no `.apm/` directory. That is an exception to
+the deployed `apm-authoring` rule and skill, which tell you to edit `.apm/` and compile. Edit this file directly, and
+do not run `apm compile`: it overwrites the file. Do not edit `.claude/`, `.cursor/`, `.agents/` or `apm.yml`.
 
 ## Modules
 
@@ -25,21 +27,31 @@ Run a command after the change in its first column. A command passes when it exi
 | `operator/` or `api/` | `make setup-envtest`, then `REQUIRE_ENVTEST=1 go test ./...` | exits with code 0 |
 | The Redis store or `records` | the two Redis commands below, with Docker or `REDIS_ADDR` | code 0, no Redis skip |
 | `tests/e2e-go` | `go test -tags e2e -run '^$' ./tests/e2e-go` | the package compiles, no cluster needed |
-| Gateway behavior | `make test-e2e-go E2E_NAMESPACE=<ns>` | exits with code 0 |
+| Gateway behavior | `make test-e2e-go`, only on a disposable cluster: see below | code 0, suites of the change ran |
 | `helm-templates/`, `tests/charts` | `make helm-lint`, `make promtool`, then the chart tests below | all exit 0 |
 | Before opening a pull request | `make test` | exits with code 0, then check `git status` |
 
 Details that decide whether a result counts:
 
-- Without `REQUIRE_ENVTEST=1`, the envtest suites under `operator/` skip silently when the control plane binaries are
-  missing, and `go test` still exits with code 0. `make setup-envtest` downloads them into `bin/` and needs internet.
+- Run every root `go test` and `make test` with `USE_EXISTING_CLUSTER` unset: run `unset USE_EXISTING_CLUSTER` first, in
+  the same shell. With `true`, the envtest suites under `operator/` install CRDs and change objects in the cluster of
+  the current kubeconfig context, even with `REQUIRE_ENVTEST=1`.
+- With it unset and without `REQUIRE_ENVTEST=1`, these suites skip silently when the control plane binaries are missing,
+  and `go test` still exits with code 0. `make setup-envtest` downloads them into `bin/` and needs internet.
 - The Redis suites skip without `REDIS_ADDR` or Docker, and without `-v` a skip is not printed. Run
   `cd engine && go test -v -count=1 ./store/redis`, then, in the root, `go test -v -count=1 ./service/internal/records`.
   They pass when both exit with code 0 and the output has no `--- SKIP` caused by `REDIS_ADDR` (its reason line says
   `REDIS_ADDR is not set`).
-- `tests/e2e-go` needs a cluster with Istio ambient, the gateways, and the charts already installed. The suite installs
-  nothing. Run `make test-e2e-go` only when you have such a cluster: it sets the 2 hour timeout and writes the report to
-  `artifacts/`. The `E2E` workflow runs the same target on every pull request.
+- `make test-e2e-go` scales the operator, the service, and Redis to zero, and brings Redis back with one replica. Run it
+  only on a disposable cluster, such as kind, where the Redis behind the Secret `rate-limiter-redis` is disposable too:
+  it can be outside `E2E_NAMESPACE`. Right before the run, check that `kubectl config current-context` names that
+  cluster, and always pass `E2E_NAMESPACE`: the default is `core`. If you are not sure, do not run it: use the `E2E`
+  workflow of the pull request, which creates its own kind cluster.
+- The suite installs nothing. A run counts only when the installed images and charts are built from your change and the
+  probe backend `tests/e2e/manifests/echo.yaml` is applied. `.github/workflows/e2e-test.yml` has every step.
+- An e2e suite whose setup is missing skips, and the run still exits with code 0. Check in `artifacts/e2e-go.xml` that
+  the suites of your change ran. The satellite suite needs `E2E_SATELLITE_NAMESPACE` and the second namespace described
+  in `README.md#develop`.
 - `make test` runs `generate`, `manifests`, and `fmt` first, so it can modify files. Read `git status` after it and
   commit only the changes the task asked for.
 - The chart tests are `CHARTS_TEST_REQUIRE_HELM=1 CHARTS_TEST_REQUIRE_PROMTOOL=1 go test -count=1 ./tests/charts/`.
@@ -82,14 +94,14 @@ yes. The rules below define what counts as breaking.
   `api/manifest/manifest.go`). Any change to what the operator writes, including a new field in `RateLimitPolicySpec`,
   takes these steps in this order:
   1. Increase `FormatVersion` in `api/manifest/manifest.go`.
-  2. Add the field to `payloadSample()` in `api/manifest/manifest_test.go`.
+  2. In `api/manifest/manifest_test.go`, set new fields of `RateLimitPolicySpec` and its nested types in
+     `payloadSample()`. For new `Manifest` or `Domain` fields, check that `sample()` covers them without changing
+     existing sample values. Skip this step if no field was added.
   3. Delete the golden files older than the previous version from `api/manifest/testdata`. Keep the previous one.
-  4. Two tests hard-code a version that `SupportedVersions()` stops listing, so replace it with the oldest supported
-     version, which is the previous `FormatVersion`: in `api/manifest/manifest_test.go`,
-     `TestDecode_refusesAManifestWithoutDomains` decodes `"formatVersion": 1`, and in
-     `service/internal/config/config_test.go` the case "a field the manifest does not define" of
-     `TestRead_refusesAReadingItCannotApplyWhole` writes `"formatVersion": 1` and expects `version: 1`. Change both
-     the written version and the expected `version`. Without this, Decode refuses the old version first.
+  4. In `api/manifest/manifest_test.go`, set the input version of `TestDecode_refusesAManifestWithoutDomains`
+     to the oldest version in `SupportedVersions()`. In `service/internal/config/config_test.go`, use the same
+     version for the input and expected `version` in the case "a field the manifest does not define" of
+     `TestRead_refusesAReadingItCannotApplyWhole`. Otherwise `Decode` rejects the version before checking the fields.
   5. Run `go test ./api/manifest -update` once. This first run exits with an error in
      `TestDecode_readsEverySupportedVersion`, because the golden of the new version did not exist yet. It still writes
      the new goldens. Any other failure in this run is a real one.
