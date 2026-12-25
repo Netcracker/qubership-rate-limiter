@@ -193,10 +193,13 @@ pod's exit status carry that value, or 3 when JMeter failed before the check.
 
 A generator that stops before the plan runs, because it got no tokens or the probe of step 2 timed out, also exits
 with 2, but at once: it writes no `/results/done` and skips the wait for `/results/release`. Its log gives the
-reason. When the probe of step 2 never gets a decided response, it logs:
+reason. If no response matches the readiness check in step 2, the log includes the last probe's HTTP status line
+or `no response` if the last probe received no HTTP status.
 
 ```text
-no response from <url> matched <pattern> within <n> seconds: check the route, the RateLimitPolicy, and the tokens
+No response from <url> matched <pattern> within <n> seconds.
+Last probe result was <HTTP status line or no response>.
+Check the gateway's AuthorizationPolicies, the route, the RateLimitPolicy, and the tokens.
 ```
 
 When the password grant fails for a test user, it logs:
