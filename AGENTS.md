@@ -3,9 +3,8 @@
 This repository holds qubership-rate-limiter: an Envoy rate limit service, a Kubernetes operator that compiles
 `RateLimitPolicy` resources into the service's configuration, the Helm charts, and the tests of all three.
 
-This file is written by hand and is its own source: this repository has no `.apm/` directory. That is an exception to
-the deployed `apm-authoring` rule and skill, which tell you to edit `.apm/` and compile. Edit this file directly, and
-do not run `apm compile`: it overwrites the file. Do not edit `.claude/`, `.cursor/`, `.agents/` or `apm.yml`.
+This file is written by hand and is its own source: there is no `.apm/` directory. It is an exception to the deployed
+`apm-authoring` rule and skill: edit it directly, and do not run `apm compile`, which overwrites it.
 
 ## Modules
 
@@ -44,9 +43,10 @@ Details that decide whether a result counts:
   `REDIS_ADDR is not set`).
 - `make test-e2e-go` scales the operator, the service, and Redis to zero, and brings Redis back with one replica. Run it
   only on a disposable cluster, such as kind, where the Redis behind the Secret `rate-limiter-redis` is disposable too:
-  it can be outside `E2E_NAMESPACE`. Right before the run, check that `kubectl config current-context` names that
-  cluster, and always pass `E2E_NAMESPACE`: the default is `core`. If you are not sure, do not run it: use the `E2E`
-  workflow of the pull request, which creates its own kind cluster.
+  it can be outside `E2E_NAMESPACE`. In one shell, export `KUBECONFIG` with the path of that cluster's kubeconfig, check
+  that `kubectl config current-context` names it, and run the target with `E2E_NAMESPACE` set (the default is `core`).
+  Without `KUBECONFIG`, a run inside a Pod uses the cluster that hosts the Pod, whatever the context check shows. If you
+  cannot verify the target, use the `E2E` workflow of the pull request, which creates its own kind cluster.
 - The suite installs nothing. A run counts only when the installed images and charts are built from your change and the
   probe backend `tests/e2e/manifests/echo.yaml` is applied. `.github/workflows/e2e-test.yml` has every step.
 - An e2e suite whose setup is missing skips, and the run still exits with code 0. Check in `artifacts/e2e-go.xml` that
@@ -89,10 +89,11 @@ yes. The rules below define what counts as breaking.
   tighten a bound or a validation rule: rules are only relaxed.
 - **Rate limit config, `api/manifest`:** the operator writes it and the service reads it with a strict decoder, so a
   service of the previous version refuses a config with a field it does not know. Fields of `Manifest`, `Domain`, and
-  the payload are only added. Removing or renaming one is breaking: stop and ask. After a yes, the old field stays in
-  the struct under its old JSON name for one more version (see the comment above `FormatVersion` in
-  `api/manifest/manifest.go`). Any change to what the operator writes, including a new field in `RateLimitPolicySpec`,
-  takes these steps in this order:
+  the payload are only added. Removing or renaming one is breaking: stop and ask. After a yes, the reader keeps the old
+  JSON name while a golden file of any supported version has it. `-update` writes every `RateLimitPolicySpec` field to
+  the new golden files, so a payload field that is kept is in the next version too. Before removing it, agree with a
+  human on a separate migration plan: how new golden files stop listing it while the reader still accepts old payloads.
+  Any change to what the operator writes, including a new field in `RateLimitPolicySpec`, takes these steps in order:
   1. Increase `FormatVersion` in `api/manifest/manifest.go`.
   2. In `api/manifest/manifest_test.go`, set new fields of `RateLimitPolicySpec` and its nested types in
      `payloadSample()`. For new `Manifest` or `Domain` fields, check that `sample()` covers them without changing
