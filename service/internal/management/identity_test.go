@@ -79,15 +79,18 @@ func TestIdentity_answersEachRefusalOfTheVerifierWith401(t *testing.T) {
 			h.api.verifier.Store(&verifier)
 			token := testToken(listedCaller)
 
+			const requestID = "trace-refused-token"
 			request := httptest.NewRequest(http.MethodGet, BasePath+"/domains", strings.NewReader(""))
 			request.Header.Set("Authorization", "Bearer "+token)
+			request.Header.Set(RequestIDHeader, requestID)
 			recorder := h.send(t, request)
 
 			body := requireError(t, recorder, http.StatusUnauthorized, CodeUnauthorized)
 			assert.Contains(t, body.Message, tc.detail, "the 401 detail for the verifier error %q", tc.err)
 			assert.NotContains(t, recorder.Body.String(), token, "the 401 body")
-			assert.NotContains(t, log.find(t, "management API refused a bearer token").message, token,
-				"the log record of the refusal")
+			line := log.find(t, "management API refused a bearer token")
+			assert.NotContains(t, line.message, token, "the log record of the refusal")
+			assert.Equal(t, requestID, loggedRequestID(line))
 			log.mu.Lock()
 			defer log.mu.Unlock()
 			require.NotEmpty(t, log.lines, "log records of the refused call")
