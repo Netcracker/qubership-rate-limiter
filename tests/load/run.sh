@@ -134,11 +134,17 @@ if [ -z "$probe" ]; then
 fi
 probe_url="$LT_SCHEME://$LT_HOST:$LT_PORT$LT_PREFIX/${LT_GROUPS%%,*}/items"
 waited=0
-until wget -S -q -O /dev/null --header "Authorization: Bearer $probe" "$probe_url" 2>&1 |
-	grep -qiE "$ready"; do
+while true; do
+	response=$(wget -S -q -O /dev/null --header "Authorization: Bearer $probe" "$probe_url" 2>&1) || true
+	if printf '%s\n' "$response" | grep -qiE "$ready"; then
+		break
+	fi
 	if [ "$waited" -ge "${LT_PREFLIGHT_SECONDS:-300}" ]; then
-		echo "no response from $probe_url matched $ready within $waited seconds:" \
-			"check the route, the RateLimitPolicy, and the tokens" >&2
+		status=$(printf '%s\n' "$response" | sed -n 's/^[[:space:]]*\(HTTP\/[0-9].*\)$/\1/p' | tail -n 1)
+		printf '%s\n' \
+			"No response from $probe_url matched $ready within $waited seconds." \
+			"Last probe result was ${status:-no response}." \
+			"Check the gateway's AuthorizationPolicies, the route, the RateLimitPolicy, and the tokens." >&2
 		exit 2
 	fi
 	sleep 5
