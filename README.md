@@ -347,7 +347,7 @@ Both charts read `BASELINE_ORIGIN`, the platform's composite variable that `core
 | `BASELINE_ORIGIN` | Operator chart renders | Service chart renders          | Filters send checks to                |
 |-------------------|------------------------|--------------------------------|---------------------------------------|
 | empty             | everything             | everything                     | `rate-limiter.<own namespace>:9000`   |
-| set               | nothing                | gateway configuration only | `rate-limiter.<BASELINE_ORIGIN>:9000` |
+| set               | nothing                | gateway configuration only     | `rate-limiter.<BASELINE_ORIGIN>:9000` |
 
 The service chart also reads `BASELINE_CONTROLLER`, for parity with `control-plane`, which resolves the baseline the
 same way; when set in a satellite, it takes precedence over `BASELINE_ORIGIN` as the target namespace. On this platform
