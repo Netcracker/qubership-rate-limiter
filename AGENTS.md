@@ -35,6 +35,11 @@ Details that decide whether a result counts:
   because `go env -w` can have saved the value. Otherwise the envtest suites can change the cluster of the current
   kubeconfig context, even with `REQUIRE_ENVTEST=1`, the load test can write to a shared Redis, and `./...` and
   `make test` can run the cluster tests.
+  With `REDIS_ADDR` unset, `go test ./...` in either module and `make test` can start Redis containers.
+  If Docker runs on a remote host, `records` can write to an unrelated Redis on the same local port. Before either
+  Redis suite uses Docker, check the active context and any `DOCKER_CONTEXT` or `DOCKER_HOST` overrides. Use Docker
+  only if each suite can reach its own container through a port bound to loopback on the test machine.
+  Otherwise, keep `docker` off `PATH` for general checks and use `REDIS_ADDR` for any required Redis checks below.
 - If the effective `GOFLAGS` filter tests or prevent them from running, run the checks without those flags.
   For example, inherited `-run` or `-skip` flags can exclude the Redis tests. Keep the explicit `-run '^$'` for
   the E2E compile check.
