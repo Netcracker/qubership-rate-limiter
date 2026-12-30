@@ -57,7 +57,7 @@ func TestServiceChart_declaresItsCounterStoreInDBaaS(t *testing.T) {
 		"the Secret is not mounted where the platform's DBaaS client scans")
 }
 
-// Without dbaas-operator a missing Secret must allow the client to reach its REST fallback.
+// Istio installations wait for the externally managed Secret before starting.
 func TestServiceChart_leavesTheSecretToSomeoneElseWithDBaaSOff(t *testing.T) {
 	objects := render(t, serviceChart, "biz", "--set", "redis.dbaas.enabled=false")
 
@@ -66,7 +66,26 @@ func TestServiceChart_leavesTheSecretToSomeoneElseWithDBaaSOff(t *testing.T) {
 	pod := only(t, objects, "Deployment").at("spec", "template", "spec")
 	volumes := keyed(pod.at("volumes"), "secret", "secretName")
 	require.Contains(t, volumes, "rate-limiter-redis")
-	assert.Equal(t, true, volumes["rate-limiter-redis"].at("secret", "optional").v)
+	assert.NotEqual(t, true, volumes["rate-limiter-redis"].at("secret", "optional").v)
+}
+
+func TestServiceChart_CoreMeshRedisSecret(t *testing.T) {
+	for _, tc := range []struct {
+		provision string
+		optional  bool
+	}{
+		{"true", false},
+		{"false", true},
+	} {
+		t.Run("redis.dbaas.enabled="+tc.provision, func(t *testing.T) {
+			objects := render(t, serviceChart, "biz", "--set", "SERVICE_MESH_TYPE=Core",
+				"--set", "redis.dbaas.enabled="+tc.provision)
+			pod := only(t, objects, "Deployment").at("spec", "template", "spec")
+			volumes := keyed(pod.at("volumes"), "secret", "secretName")
+			require.Contains(t, volumes, "rate-limiter-redis")
+			assert.Equal(t, tc.optional, volumes["rate-limiter-redis"].at("secret", "optional").v == true)
+		})
+	}
 }
 
 // The DBaaS objects go to the operator in the aggregator's namespace, read

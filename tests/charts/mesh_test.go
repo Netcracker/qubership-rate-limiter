@@ -8,7 +8,13 @@ import (
 )
 
 func TestGlobalRateLimitMatchesEnvoyFilter(t *testing.T) {
-	args := []string{"--set", "gateways.private.failClosed=true,gateways.public.timeout=0.2s,filter.grpcAsResourceExhausted=true,runtime.enforcedPercent=35,BASELINE_ORIGIN=base"}
+	args := []string{
+		"--set", "gateways.private.failClosed=true",
+		"--set", "gateways.public.timeout=0.2s",
+		"--set", "filter.grpcAsResourceExhausted=true",
+		"--set", "runtime.enforcedPercent=35",
+		"--set", "BASELINE_ORIGIN=base",
+	}
 	istio := ofKind(render(t, serviceChart, "sat", args...), envoyFilterKind)
 	objects := render(t, serviceChart, "sat", append(args, "--set", "SERVICE_MESH_TYPE=Core")...)
 	assert.Empty(t, ofKind(objects, envoyFilterKind))
@@ -39,7 +45,8 @@ func TestGlobalRateLimitMatchesEnvoyFilter(t *testing.T) {
 }
 
 func TestGlobalRateLimitDisabledGateway(t *testing.T) {
-	meshes := ofKind(render(t, serviceChart, "biz", "--set", "SERVICE_MESH_TYPE=Core,gateways.public.enabled=false"), "Mesh")
+	objects := render(t, serviceChart, "biz", "--set", "SERVICE_MESH_TYPE=Core,gateways.public.enabled=false")
+	meshes := ofKind(objects, "Mesh")
 	require.Len(t, meshes, 2)
 	for _, mesh := range meshes {
 		if mesh.name() == "rate-limiter-public" {

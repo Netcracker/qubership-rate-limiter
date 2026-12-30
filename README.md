@@ -186,7 +186,7 @@ Prerequisites, which the charts do not install:
 - For Istio (the default), install Istio ambient and the two Gateway objects that `qubership-core-mesh-config`
   creates. Their names come from `ISTIO_PUBLIC_GATEWAY_NAME` and `ISTIO_PRIVATE_GATEWAY_NAME`.
 - A DBaaS Redis adapter with `redis.conf.maxmemory-policy: noeviction` and TLS disabled. The default operator
-  mode requires dbaas-operator and a Role for writing Secrets. For legacy DBaaS, set `redis.dbaas.enabled: false`
+  mode requires dbaas-operator and a Role for writing Secrets. For Core Mesh with legacy DBaaS, set `redis.dbaas.enabled: false`
   to look up an existing Redis database through the namespace dbaas-agent when there is no matching Secret.
 - the Prometheus Operator CRDs behind `PodMonitor` and `PrometheusRule`, when `MONITORING_ENABLED` is set.
 
@@ -318,8 +318,8 @@ objects name the dbaas-operator beside the aggregator in `API_DBAAS_ADDRESS` as 
 prerequisites: dbaas-operator installed and enabled, a `Role` in the namespace that lets it write Secrets, and the
 DBaaS Redis adapter installed with `redis.conf.maxmemory-policy: noeviction` and without TLS; the adapter's default
 policy evicts counters and management records under memory pressure. With `redis.dbaas.enabled=false`, the chart skips both objects.
-Provide the Secret with `connectionProperties.json` and `metadata.json`, or provision Redis in legacy DBaaS
-before installation so the client can retrieve it by classifier. The service reads the Secret through the
+Istio requires the Secret with `connectionProperties.json` and `metadata.json`. Core Mesh can also retrieve
+an existing Redis connection by classifier from legacy DBaaS. The service reads the Secret through the
 platform's Go DBaaS client, `qubership-core-lib-go-dbaas-base-client`, from `/etc/secrets/dbaas-secrets`. The
 [Helm chart reference](docs/helm-chart.md#the-counter-store-from-dbaas) has the details.
 

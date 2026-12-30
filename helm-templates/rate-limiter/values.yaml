@@ -71,8 +71,8 @@ LOG_LEVEL: info
 redis:
   dbaas:
     # true provisions Redis with dbaas-operator and requires its Secret.
-    # false uses an existing Secret or lets the DBaaS client look up an
-    # already provisioned Redis through the namespace dbaas-agent.
+    # false skips provisioning. Istio still requires the Secret. Core Mesh
+    # can also look up an existing database through the namespace dbaas-agent.
     enabled: true
     # The namespace of the dbaas-operator that reconciles those objects.
     # Empty reads it from the host of API_DBAAS_ADDRESS,

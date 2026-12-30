@@ -257,12 +257,12 @@ spec:
           configMap:
             name: rate-limiter-config
             optional: true
-        # In legacy mode a missing Secret must not block startup before the
-        # DBaaS client can look up the existing database through dbaas-agent.
+        # Core Mesh can look up an existing Redis through dbaas-agent.
+        # Istio waits for the Secret even when another service supplies it.
         - name: redis
           secret:
             secretName: '{{ .Values.SERVICE_NAME }}-redis'
-            {{- if not .Values.redis.dbaas.enabled }}
+            {{- if and (eq .Values.SERVICE_MESH_TYPE "Core") (not .Values.redis.dbaas.enabled) }}
             optional: true
             {{- end }}
         {{- if .Values.management.enabled }}

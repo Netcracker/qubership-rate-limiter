@@ -213,7 +213,7 @@
             "enabled": {
               "type": "boolean",
               "default": true,
-              "description": "Provision Redis with dbaas-operator. When false, use an existing Secret or look up a pre-provisioned database via the DBaaS client."
+              "description": "Provision Redis with dbaas-operator. When false, Istio still requires the Secret. Core Mesh can also look up an existing Redis database through dbaas-agent."
             },
             "operatorNamespace": {
               "type": "string",

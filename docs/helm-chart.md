@@ -682,15 +682,17 @@ incident tampers with the evidence.
 
 ### The counter store from DBaaS
 
-For legacy DBaaS without dbaas-operator, provision Redis first and set the following service chart values.
+For Core Mesh with legacy DBaaS, provision Redis first and set the following service chart values.
 
 ```yaml
+SERVICE_MESH_TYPE: Core
 redis:
   dbaas:
     enabled: false
 ```
 
-This skips the operator resources and makes the Redis Secret optional. The DBaaS client checks the mounted
+Only this combination makes the Redis Secret optional. Istio waits for the Secret even when
+`redis.dbaas.enabled` is false. The DBaaS client checks the mounted
 Secret first. If it finds no matching connection, in legacy mode it sends
 `POST /api/v3/dbaas/<namespace>/databases/get-by-classifier/redis` to the namespace's `dbaas-agent`.
 The lookup requires an existing database with the service classifier shown below. It does not create one.
