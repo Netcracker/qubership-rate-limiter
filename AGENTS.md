@@ -8,21 +8,19 @@ This file is written by hand and is its own source: there is no `.apm/` director
 
 ## Modules
 
-- The repository has two Go modules: the root `go.mod` and `engine/go.mod`.
-- `./...` in the root does not see `engine/`. Run `go test ./...` and `go vet ./...` in both directories.
+- The repository has two Go modules: the root `go.mod` and `engine/go.mod`. `./...` in the root does not see `engine/`.
   `api/manifest`, `tests/charts`, and `tests/e2e-go` belong to the root module only.
 - Packages under `service/` must not import `k8s.io/client-go` or `sigs.k8s.io/controller-runtime`.
   `make build-service` fails when the binary depends on either.
 
 ## Commands
 
-Run a command after the change in its first column. A command passes when it exits with code 0, except the first
-`-update` run described under Compatibility.
+Run the commands of a row after the change in its first column. First prepare the shell: see the first detail below.
 
 | After changing | Run | Passes when |
 | --- | --- | --- |
 | Any Go code | `go test ./...`, then `cd engine && go test ./...` | both exit with code 0 |
-| Any Go code, before a commit | `make lint` | exits with code 0, no findings |
+| Any Go code, before a commit | `make vet`, then `make lint` | both exit with code 0, no findings |
 | `operator/` or `api/` | `make setup-envtest`, then `REQUIRE_ENVTEST=1 go test ./...` | exits with code 0 |
 | The Redis store or `records` | the two Redis commands below, with Docker or `REDIS_ADDR` | code 0, no Redis skip |
 | `tests/e2e-go` | `go test -tags e2e -run '^$' ./tests/e2e-go` | the package compiles, no cluster needed |
@@ -32,36 +30,41 @@ Run a command after the change in its first column. A command passes when it exi
 
 Details that decide whether a result counts:
 
-- Run every root `go test` and `make test` with `USE_EXISTING_CLUSTER` unset: run `unset USE_EXISTING_CLUSTER` first, in
-  the same shell. With `true`, the envtest suites under `operator/` install CRDs and change objects in the cluster of
-  the current kubeconfig context, even with `REQUIRE_ENVTEST=1`.
-- With it unset and without `REQUIRE_ENVTEST=1`, these suites skip silently when the control plane binaries are missing,
-  and `go test` still exits with code 0. `make setup-envtest` downloads them into `bin/` and needs internet.
-- The Redis suites skip without `REDIS_ADDR` or Docker, and without `-v` a skip is not printed. Run
+- Before any `go test` or `make test`, run `unset USE_EXISTING_CLUSTER REDIS_ADDR` in the same shell and read
+  `go env GOFLAGS`. If its tags include `e2e`, also run `export GOFLAGS=-tags=`: clearing the variable is not enough,
+  because `go env -w` can have saved the value. Otherwise the envtest suites can change the cluster of the current
+  kubeconfig context, even with `REQUIRE_ENVTEST=1`, the load test can write to a shared Redis, and `./...` and
+  `make test` can run the cluster tests.
+- With `USE_EXISTING_CLUSTER` unset and no binaries configured or detected, the envtest suites skip if
+  `REQUIRE_ENVTEST` is empty or unset. Any nonempty value, including `0`, makes them fail. An invalid asset path can
+  fail startup. `make setup-envtest` downloads the binaries into `bin/` and needs internet on the first run.
+- The Redis suites skip without `REDIS_ADDR` or Docker, and only `-v` shows the skip. Run
   `cd engine && go test -v -count=1 ./store/redis`, then, in the root, `go test -v -count=1 ./service/internal/records`.
-  They pass when both exit with code 0 and the output has no `--- SKIP` caused by `REDIS_ADDR` (its reason line says
-  `REDIS_ADDR is not set`).
+  Set `REDIS_ADDR` for these two commands only, and only to a disposable Redis. They pass when both exit with code 0
+  and the output has no `REDIS_ADDR is not set`.
+- A standalone Redis does not test Redis Cluster behavior. After changing a scan across masters or the keys of a
+  `records` script, both Redis Cluster steps of the `Build` workflow must pass, or the two commands above with
+  `REDIS_REQUIRE_CLUSTER=1` and the `REDIS_ADDR` that `.github/scripts/redis-cluster.sh up` prints. It needs Docker.
 - `make test-e2e-go` scales the operator, the service, and Redis to zero, and brings Redis back with one replica. Run it
   only on a disposable cluster, such as kind, where the Redis behind the Secret `rate-limiter-redis` is disposable too:
-  it can be outside `E2E_NAMESPACE`. In one shell, export `KUBECONFIG` with the path of that cluster's kubeconfig, check
-  that `kubectl config current-context` names it, and run the target with `E2E_NAMESPACE` set (the default is `core`).
-  Without `KUBECONFIG`, a run inside a Pod uses the cluster that hosts the Pod, whatever the context check shows. If you
-  cannot verify the target, use the `E2E` workflow of the pull request, which creates its own kind cluster.
+  it can be outside `E2E_NAMESPACE`. In one shell, export `KUBECONFIG` with the absolute path of that cluster's readable
+  kubeconfig, run `unset HELM_KUBECONTEXT HELM_KUBEAPISERVER`, check that `kubectl config current-context` names the
+  cluster, and run the target with `E2E_NAMESPACE` set (the default is `core`). The suite does not find a relative path,
+  and in a Pod it then uses the cluster that hosts the Pod. Helm, which the suite also runs, follows its own two
+  variables first. If you cannot verify the target of both, use the `E2E` workflow of the pull request, which creates
+  its own kind cluster.
 - The suite installs nothing. A run counts only when the installed images and charts are built from your change and the
   probe backend `tests/e2e/manifests/echo.yaml` is applied. `.github/workflows/e2e-test.yml` has every step.
-- An e2e suite whose setup is missing skips, and the run still exits with code 0. Check in `artifacts/e2e-go.xml` that
+- Optional checks can skip on a passing E2E run. Missing required setup fails it. Check in `artifacts/e2e-go.xml` that
   the suites of your change ran. The satellite suite needs `E2E_SATELLITE_NAMESPACE` and the second namespace described
   in `README.md#develop`.
-- `make test` runs `generate`, `manifests`, and `fmt` first, so it can modify files. Read `git status` after it and
-  commit only the changes the task asked for.
+- `make test` also generates, formats, and vets, so it can modify files. Commit only the changes the task asked for.
 - The chart tests are `CHARTS_TEST_REQUIRE_HELM=1 CHARTS_TEST_REQUIRE_PROMTOOL=1 go test -count=1 ./tests/charts/`.
   Without the two variables they skip with exit code 0 when `helm` or `promtool` is missing.
-- `go test ./api/manifest -update` is not a test run. It rewrites golden files: see Compatibility.
 
 ## Generated files
 
-Edit the source, run the generator, and commit the result together with the source. Never edit a generated file by
-hand.
+Edit the source, run the generator, and commit both together. Never edit a generated file by hand.
 
 | Generated file | Source | Command |
 | --- | --- | --- |
@@ -136,15 +139,12 @@ group of a file and names the group for an `alert_rule_test` failure but not for
 - Commit messages and the pull request title follow Conventional Commits: `type(scope): summary`, the scope optional.
 - Add the trailer `Assisted-by: <tool> (<model-id>)` to every commit an agent wrote or changed.
 - CI checks every commit message and the title: see `CONTRIBUTING.md`.
-- Markdown lines are at most 120 characters.
+- Follow `markdown-line-length-120` when editing Markdown in the repository.
 
 ## Where to read more
 
 - `README.md#develop`: build, run, and test the component from a host.
 - `docs/helm-chart.md`: chart values, metrics, and alerts.
-- `docs/ratelimitpolicy-cr-spec.md`: the `RateLimitPolicy` resource.
-- `docs/engine.md`: the `engine/` module.
-- `docs/store-contract.md`: what a counter store must guarantee.
-- `docs/management-api.md`: the management API.
-- `docs/deployment-topology.md`: how the pieces are deployed.
-- `docs/runbook.md`: operating the service and handling a version skew.
+- `docs/ratelimitpolicy-cr-spec.md` and `docs/management-api.md`: the `RateLimitPolicy` resource, the management API.
+- `docs/engine.md` and `docs/store-contract.md`: the `engine/` module, what a counter store must guarantee.
+- `docs/deployment-topology.md` and `docs/runbook.md`: deployment, operation, and handling a version skew.
