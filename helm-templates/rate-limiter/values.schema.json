@@ -22,6 +22,12 @@
     "MEMORY_LIMIT"
   ],
   "properties": {
+    "SERVICE_MESH_TYPE": {
+      "type": "string",
+      "enum": ["Core", "Istio"],
+      "default": "Istio",
+      "description": "Core uses GlobalRateLimit Mesh resources. Istio uses EnvoyFilters."
+    },
     "SERVICE_NAME": {
       "$id": "#/properties/SERVICE_NAME",
       "type": "string",
@@ -195,7 +201,7 @@
     "redis": {
       "type": "object",
       "title": "Counter store",
-      "description": "Redis holds the counters, in a database DBaaS provisions for the release through its Redis adapter. The replicas read its connection from the Secret <SERVICE_NAME>-redis that dbaas-operator writes for the chart's DatabaseSecretClaim.",
+      "description": "Redis holds the counters, in a database DBaaS provisions for the release through its Redis adapter. Replicas use a mounted Secret or the DBaaS client’s existing connection lookup.",
       "required": [
         "dbaas"
       ],
@@ -207,7 +213,7 @@
             "enabled": {
               "type": "boolean",
               "default": true,
-              "description": "Render the InternalDatabase and the DatabaseSecretClaim. false expects the Secret <SERVICE_NAME>-redis, with the keys connectionProperties.json and metadata.json in DBaaS's format, to be provided otherwise, as on a test cluster without DBaaS; docs/helm-chart.md, \"The counter store from DBaaS\", has an example."
+              "description": "Provision Redis with dbaas-operator. When false, use an existing Secret or look up a pre-provisioned database via the DBaaS client."
             },
             "operatorNamespace": {
               "type": "string",
@@ -433,14 +439,14 @@
     "gateways": {
       "type": "object",
       "title": "Rate limited gateways",
-      "description": "One EnvoyFilter is rendered per enabled gateway. The gateway names come from the ISTIO_*_GATEWAY_NAME parameters, not from here.",
+      "description": "Core configures the public and private gateway services through Mesh resources. Istio uses the ISTIO_*_GATEWAY_NAME parameters.",
       "properties": {
         "public": {
           "type": "object",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Render an EnvoyFilter for this gateway.",
+              "description": "Enable rate limiting on this gateway. In Core mode false sends a removal request.",
               "default": true
             },
             "domain": {
@@ -486,7 +492,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Render an EnvoyFilter for this gateway.",
+              "description": "Enable rate limiting on this gateway. In Core mode false sends a removal request.",
               "default": true
             },
             "domain": {

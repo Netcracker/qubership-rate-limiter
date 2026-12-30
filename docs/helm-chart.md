@@ -504,7 +504,39 @@ name with `-` replaced by `_`; `validateDomains`, described above; `dbaasNamespa
 that reconciles the counter store's claim; and `millicores` for the autoscaler's CPU target. The Secret of the counter
 store is `<SERVICE_NAME>-redis`: the `DatabaseSecretClaim` names it and the Deployment mounts it.
 
-### EnvoyFilter.yaml (service chart): the core of the filter part
+### Core Mesh
+
+Set `SERVICE_MESH_TYPE: Core` on the rate-limiter service chart. Both gateway roles default to enabled.
+The chart renders `core.netcracker.com/v1` resources with `kind: Mesh` and `subKind: GlobalRateLimit`.
+Core Operator forwards each spec to Control Plane through `/api/v3/apply-config`.
+Control Plane publishes the gRPC cluster and HTTP filter to the selected Envoy gateway over xDS.
+
+```yaml
+SERVICE_MESH_TYPE: Core
+gateways:
+  public:
+    enabled: true
+    domain: gateway.public
+  private:
+    enabled: true
+    domain: gateway.private
+    failClosed: true
+```
+
+The service chart uses the same filter parameters and descriptor actions in both modes.
+Core targets `public-gateway-service` and `private-gateway-service`. The Rate Limiter operator continues
+to manage the rules through RateLimitPolicy resources. Check that the Mesh objects reach `Updated` and the
+matching policies reach `Ready` before testing enforcement. A missing policy allows requests for that domain.
+The chart's readiness probe keeps a replica out of service until it loads a manifest. During an outage,
+the default fail-open setting allows traffic.
+
+Control Plane rejects simultaneous local and global limits on the same gateway with HTTP 400. Remove any
+active local rate limit references before enabling global checks. To disable a gateway, set
+`gateways.<role>.enabled: false`. Core Operator applies the resulting `exists: false` request.
+Before uninstalling the chart or switching mesh types, disable both gateways and wait for both Mesh resources
+to reach `Updated`. Deleting a Mesh CR or running `helm uninstall` alone leaves its configuration in Control Plane.
+
+### Istio EnvoyFilter
 
 One object per enabled role (`public`/`private`); the Gateway name comes from `ISTIO_*_GATEWAY_NAME`. Per-gateway
 overrides of `filter.*` are computed in the template; booleans go through `hasKey` so that an explicit `false` beats a
@@ -650,7 +682,22 @@ incident tampers with the evidence.
 
 ### The counter store from DBaaS
 
-The counters live in a Redis database that DBaaS provisions for the release. `InternalDatabase.yaml` and
+For legacy DBaaS without dbaas-operator, provision Redis first and set the following service chart values.
+
+```yaml
+redis:
+  dbaas:
+    enabled: false
+```
+
+This skips the operator resources and makes the Redis Secret optional. The DBaaS client checks the mounted
+Secret first. If it finds no matching connection, in legacy mode it sends
+`POST /api/v3/dbaas/<namespace>/databases/get-by-classifier/redis` to the namespace's `dbaas-agent`.
+The lookup requires an existing database with the service classifier shown below. It does not create one.
+Without a matching Secret or a successful lookup, startup fails. Use a non-TLS Redis with
+`maxmemory-policy noeviction`.
+
+With `redis.dbaas.enabled: true` (the default), `InternalDatabase.yaml` and
 `DatabaseSecretClaim.yaml` render one object of dbaas-operator each, with the same classifier,
 `{microserviceName: <SERVICE_NAME>, scope: service, namespace: <NAMESPACE>}` and type `redis`:
 
@@ -664,13 +711,12 @@ The counters live in a Redis database that DBaaS provisions for the release. `In
   `app.kubernetes.io/name` label is the `originService` of the lookup, and it equals the classifier's
   `microserviceName`, so the service is the owner of the database it reads.
 
-The Deployment mounts the Secret at `/etc/secrets/dbaas-secrets/<SERVICE_NAME>-redis` without `optional`, the platform's
+With operator provisioning, the Deployment mounts the Secret at `/etc/secrets/dbaas-secrets/<SERVICE_NAME>-redis` without `optional`, the platform's
 path for DBaaS Secrets, and passes `--redis-dbaas-microservice=<SERVICE_NAME>` with `MICROSERVICE_NAMESPACE` from
 the pod's namespace. The service resolves its database through the platform's Go DBaaS client
 (`qubership-core-lib-go-dbaas-base-client`), which matches the mounted `metadata.json` to that classifier and type
 `redis`. Until dbaas-operator has written the Secret, the pod waits in `ContainerCreating`; a replica never starts
-counting on its own. The client falls back to REST only on a miss and holds no credentials for it, so a Secret that
-does not match fails the start within 5 s with the classifier in the error, before the liveness probe fires. The
+counting on its own. A failed lookup times out after 5 seconds and reports the classifier. The
 service reads host and port once: an address that changes in the Secret ends the process and the container restarts
 onto the new database. It resolves the connection again every 30 s and uses the password the Secret holds from the
 next connection on, without a restart. DBaaS itself never changes this password: the Redis adapter does not manage
@@ -709,9 +755,8 @@ The chart needs, and does not install:
 finalizer, so its deletion drops nothing, and the adapter's Redis Deployment stays in its namespace for a reinstall to
 attach to.
 
-`redis.dbaas.enabled=false` renders neither object for a cluster without DBaaS: the Deployment still mounts
-`<SERVICE_NAME>-redis`, and whoever sets up the cluster writes it in the same format, as the e2e workflow does for its
-own Redis:
+For a cluster without DBaaS or a namespace agent, set `redis.dbaas.enabled=false` and provide the
+`<SERVICE_NAME>-redis` Secret in the following format.
 
 ```yaml
 apiVersion: v1

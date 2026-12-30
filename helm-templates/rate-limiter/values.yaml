@@ -67,23 +67,12 @@ LOG_LEVEL: info
 # rather than of each replica: with N replicas counting in their own memory, a
 # limit of 100 admits 100*N.
 #
-# The database is DBaaS's. The chart declares an InternalDatabase of type redis
-# for the release and a DatabaseSecretClaim for it; dbaas-operator provisions
-# the database through the DBaaS Redis adapter and writes its connection
-# properties into the Secret <SERVICE_NAME>-redis, and every replica mounts that
-# Secret. A replica does not start until the Secret exists. dbaas-operator
-# needs a Role in the namespace that lets it write Secrets, and DBaaS needs its
-# Redis adapter, installed with redis.conf maxmemory-policy: noeviction: the
-# adapter sets every database's redis.conf from its own installation, and its
-# default, allkeys-lru, evicts counters and management records.
+# The Redis adapter must use maxmemory-policy noeviction and plain Redis.
 redis:
   dbaas:
-    # Render the InternalDatabase and the DatabaseSecretClaim. false leaves
-    # both to someone else, who still has to produce the Secret
-    # <SERVICE_NAME>-redis with the keys connectionProperties.json and
-    # metadata.json in DBaaS's format: a test cluster without DBaaS, as the
-    # e2e workflow's is. docs/helm-chart.md, "The counter store from DBaaS",
-    # has an example; a Secret without metadata.json is not read.
+    # true provisions Redis with dbaas-operator and requires its Secret.
+    # false uses an existing Secret or lets the DBaaS client look up an
+    # already provisioned Redis through the namespace dbaas-agent.
     enabled: true
     # The namespace of the dbaas-operator that reconciles those objects.
     # Empty reads it from the host of API_DBAAS_ADDRESS,
@@ -301,6 +290,9 @@ alerts:
   # reaches it. Held for configAbsentFor, past the kubelet's projection of a
   # recreated ConfigMap.
   configAbsentFor: 5m
+
+# Core installs a GlobalRateLimit Mesh CR for each gateway. Istio installs EnvoyFilters.
+SERVICE_MESH_TYPE: Istio
 
 # The Gateway objects the filters target, by name. They must match the
 # parameters of qubership-core-mesh-config, which creates the Gateways. Only
