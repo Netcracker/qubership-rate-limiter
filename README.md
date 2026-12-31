@@ -1,6 +1,6 @@
 # rate-limiter
 
-Rate limiting for an Istio ambient mesh with two ingress gateways. The gateways call this service over the Envoy rate
+Rate limiting for Core Mesh and Istio ambient with public and private gateways. The gateways call this service over the Envoy rate
 limit service (RLS) protocol; the rules arrive as `RateLimitPolicy` custom resources.
 
 | Item          | Value                                                                       |
@@ -14,8 +14,7 @@ limit service (RLS) protocol; the rules arrive as `RateLimitPolicy` custom resou
 **What is built today**: the resource and its validation, the lifecycle around it — atomic generations, last-good
 fallback, and the fleet view behind the `Ready` condition — and the decision engine that enforces the compiled rules.
 Counters live in Redis, which is what makes a limit a limit of the domain rather than of each replica. The database
-is provisioned by DBaaS: the service chart declares it and every replica reads its connection from the Secret
-dbaas-operator writes (see "Install").
+comes from DBaaS through a mounted Secret or the namespace DBaaS agent (see "Install").
 
 **What is not built**: the gateways do not verify the tokens they forward. The identity-keyed rules below extract claims
 from the `authorization` header without checking a signature, so a limit keyed on `sub` or `tenant` is only as
@@ -182,18 +181,20 @@ only once every pod enforces the rules.
 
 Prerequisites, which the charts do not install:
 
-- Istio ambient and the two `Gateway` objects that `qubership-core-mesh-config` creates, named by
-  `ISTIO_PUBLIC_GATEWAY_NAME` and `ISTIO_PRIVATE_GATEWAY_NAME` (see "Composite installations" below);
-- dbaas-operator, installed and enabled, a `Role` in the namespace that lets it write Secrets, and the DBaaS Redis
-  adapter installed with `redis.conf.maxmemory-policy: noeviction`; dbaas-operator needs Kubernetes 1.32 or later (see
-  the counter store below);
+- For Core Mesh, install the Mesh CRD, Core Operator and a Control Plane version supporting `GlobalRateLimit`.
+  Set `SERVICE_MESH_TYPE: Core` on the rate-limiter service chart. See [Core Mesh](docs/helm-chart.md#core-mesh).
+- For Istio (the default), install Istio ambient and the two Gateway objects that `qubership-core-mesh-config`
+  creates. Their names come from `ISTIO_PUBLIC_GATEWAY_NAME` and `ISTIO_PRIVATE_GATEWAY_NAME`.
+- A DBaaS Redis adapter with `redis.conf.maxmemory-policy: noeviction` and TLS disabled. The default operator
+  mode requires dbaas-operator and a Role for writing Secrets. For Core Mesh with legacy DBaaS, set `redis.dbaas.enabled: false`
+  to look up an existing Redis database through the namespace dbaas-agent when there is no matching Secret.
 - the Prometheus Operator CRDs behind `PodMonitor` and `PrometheusRule`, when `MONITORING_ENABLED` is set.
 
 Every chart declares `kubeVersion: ">=1.30.0-0"`, so Helm rejects an older cluster before installing any resources.
 Kubernetes 1.30 enables `PodLifecycleSleepAction` for the service's native `lifecycle.preStop.sleep` handler and
 `CRDValidationRatcheting` for schema upgrades by default
 ([Kubernetes feature gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/)).
-The DBaaS operator listed above raises the installation requirement to Kubernetes 1.32 or later. The service pauses
+Installations using dbaas-operator require Kubernetes 1.32 or later. The service pauses
 for 7 seconds before shutdown, allowing gateways to stop routing requests to the terminating pod.
 
 CI runs the envtest suites against a Kubernetes 1.37 API server, and the e2e workflow installs on a kind cluster from
@@ -273,7 +274,7 @@ the EndpointSlices.
 `management.enabled`, the `Service` `rate-limiter` with the ports `grpc`, `metrics`, and `management`, the management
 `AuthorizationPolicy`, a `HorizontalPodAutoscaler`, a `PodDisruptionBudget` when the service runs more than one replica
 (`REPLICAS`, or `HPA_MIN_REPLICAS` with `HPA_ENABLED`), a `PodMonitor`, a `PrometheusRule`, the dashboard, and one
-`EnvoyFilter` per enabled gateway. Its values are `redis.*`, `metrics.*`, `management.*`, `alerts.*`, the filter's
+`GlobalRateLimit` Mesh resource per Core gateway or one `EnvoyFilter` per enabled Istio gateway. Its values are `redis.*`, `metrics.*`, `management.*`, `alerts.*`, the filter's
 (`filter.*`; the port the filters send checks to is the contract's 9000 and not a value), `runtime.*`, `gateways.*`,
 `responseHeaders.*` (the IETF `RateLimit` fields, on by default), the gateway names, and the five resource keys. Neither
 chart renders the ConfigMap: the operator writes it. Both read `BASELINE_ORIGIN` the same way: a satellite gets the
@@ -309,21 +310,21 @@ by default. Requests to the API are exempt from the checks of those domains, so 
 gateway that fails closed while the counter store is down; the details are in
 [the chart reference](docs/helm-chart.md#management-api-port).
 
-The counter store is a Redis database from DBaaS. The service chart renders an `InternalDatabase` of type `redis`
+In the default operator mode the service chart renders an `InternalDatabase` of type `redis`
 and a `DatabaseSecretClaim` for the release; dbaas-operator provisions the database through the DBaaS Redis adapter
 and writes its connection properties into the Secret `rate-limiter-redis`, which every replica mounts. A replica
 does not start until the Secret exists, and a password changed in the Secret reaches it without a restart. Both
 objects name the dbaas-operator beside the aggregator in `API_DBAAS_ADDRESS` as their `spec.operatorNamespace`. The
 prerequisites: dbaas-operator installed and enabled, a `Role` in the namespace that lets it write Secrets, and the
 DBaaS Redis adapter installed with `redis.conf.maxmemory-policy: noeviction` and without TLS; the adapter's default
-policy evicts counters and management records under memory pressure. On a cluster without DBaaS,
-`redis.dbaas.enabled=false` renders neither object and something else writes the Secret in the same format,
-`connectionProperties.json` and `metadata.json`, as the e2e workflow does. The service reads the Secret through the
+policy evicts counters and management records under memory pressure. With `redis.dbaas.enabled=false`, the chart skips both objects.
+Istio requires the Secret with `connectionProperties.json` and `metadata.json`. Core Mesh can also retrieve
+an existing Redis connection by classifier from legacy DBaaS. The service reads the Secret through the
 platform's Go DBaaS client, `qubership-core-lib-go-dbaas-base-client`, from `/etc/secrets/dbaas-secrets`. The
 [Helm chart reference](docs/helm-chart.md#the-counter-store-from-dbaas) has the details.
 
-The service stays `NotReady` until the operator writes `rate-limiter-config`, and its `EnvoyFilter`s are live from the
-moment the service chart is installed, so a first installation with `--wait` installs the CRD chart, then the operator
+The service stays `NotReady` until it loads the first manifest from `rate-limiter-config`. The service chart also
+installs the gateway configuration. A first installation with `--wait` installs the CRD chart, then the operator
 chart, then the service chart. An upgrade installs the service before the operator and a rollback reverses the order,
 because the service reads the current and the previous manifest format version and the operator writes the current
 one. The root of each schema is open, so the platform's one parameter set reaches both charts and each ignores the
@@ -346,7 +347,7 @@ Both charts read `BASELINE_ORIGIN`, the platform's composite variable that `core
 | `BASELINE_ORIGIN` | Operator chart renders | Service chart renders          | Filters send checks to                |
 |-------------------|------------------------|--------------------------------|---------------------------------------|
 | empty             | everything             | everything                     | `rate-limiter.<own namespace>:9000`   |
-| set               | nothing                | the `EnvoyFilter` objects only | `rate-limiter.<BASELINE_ORIGIN>:9000` |
+| set               | nothing                | gateway configuration only     | `rate-limiter.<BASELINE_ORIGIN>:9000` |
 
 The service chart also reads `BASELINE_CONTROLLER`, for parity with `control-plane`, which resolves the baseline the
 same way; when set in a satellite, it takes precedence over `BASELINE_ORIGIN` as the target namespace. On this platform

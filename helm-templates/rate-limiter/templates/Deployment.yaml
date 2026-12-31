@@ -257,15 +257,14 @@ spec:
           configMap:
             name: rate-limiter-config
             optional: true
-        # The counter store's connection properties, written by dbaas-operator
-        # for the chart's DatabaseSecretClaim once DBaaS has provisioned the
-        # database. Not optional: a replica without its database would count
-        # alone, so the pod waits in ContainerCreating until the Secret exists.
-        # The kubelet swaps the projection when the Secret changes, and the
-        # DBaaS client reads the new password from it.
+        # Core Mesh can look up an existing Redis through dbaas-agent.
+        # Istio waits for the Secret even when another service supplies it.
         - name: redis
           secret:
             secretName: '{{ .Values.SERVICE_NAME }}-redis'
+            {{- if and (eq .Values.SERVICE_MESH_TYPE "Core") (not .Values.redis.dbaas.enabled) }}
+            optional: true
+            {{- end }}
         {{- if .Values.management.enabled }}
         # The pod's own ServiceAccount token, in the layout the API server's
         # automount would give it, for the management API alone: the service

@@ -1,0 +1,59 @@
+{{- if eq .Values.SERVICE_MESH_TYPE "Core" }}
+{{- include "ratelimit.validateDomains" . }}
+{{- $host := include "ratelimit.rlsAuthority" . }}
+{{- range $role, $config := .Values.gateways }}
+{{- $name := printf "%s-%s" $.Values.SERVICE_NAME $role }}
+{{- $gateway := printf "%s-gateway-service" $role }}
+{{- $filter := mergeOverwrite (deepCopy $.Values.filter) $config }}
+---
+apiVersion: core.netcracker.com/v1
+kind: Mesh
+subKind: GlobalRateLimit
+metadata:
+  name: {{ $name }}
+  namespace: {{ $config.namespace | default $.Values.NAMESPACE }}
+  labels:
+    app.kubernetes.io/name: '{{ $.Values.SERVICE_NAME }}'
+    app.kubernetes.io/part-of: '{{ $.Values.APPLICATION_NAME }}'
+    app.kubernetes.io/managed-by: '{{ $.Values.MANAGED_BY }}'
+    app.kubernetes.io/processed-by-operator: core-operator
+    deployment.netcracker.com/sessionId: '{{ $.Values.DEPLOYMENT_SESSION_ID }}'
+spec:
+  gateways: [{{ $gateway | quote }}]
+  exists: {{ $config.enabled }}
+  {{- if $config.enabled }}
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+    domain: {{ $config.domain | quote }}
+    failure_mode_deny: {{ $filter.failClosed }}
+    {{- if $filter.failClosed }}
+    status_on_error:
+      code: 503
+    {{- end }}
+    timeout: {{ $filter.timeout | quote }}
+    enable_x_ratelimit_headers: {{ $filter.xRateLimitHeaders | quote }}
+    rate_limited_status:
+      code: {{ $filter.rateLimitedStatus }}
+    rate_limited_as_resource_exhausted: {{ $filter.grpcAsResourceExhausted }}
+    stat_prefix: {{ $role }}_gateway
+    filter_enabled:
+      runtime_key: ratelimit.{{ $role }}-gateway.enabled
+      default_value: { numerator: {{ $.Values.runtime.enabledPercent }}, denominator: HUNDRED }
+    filter_enforced:
+      runtime_key: ratelimit.{{ $role }}-gateway.enforced
+      default_value: { numerator: {{ $.Values.runtime.enforcedPercent }}, denominator: HUNDRED }
+    rate_limit_service:
+      transport_api_version: V3
+      grpc_service:
+        envoy_grpc:
+          cluster_name: {{ include "ratelimit.rlsCluster" $ }}
+          authority: {{ $host }}
+  rate_limits:
+    - actions:
+        - request_headers: { header_name: ":path", descriptor_key: path }
+        - request_headers: { header_name: ":method", descriptor_key: method }
+        - request_headers: { header_name: authorization, descriptor_key: token, skip_if_absent: true }
+        - request_headers: { header_name: x-request-id, descriptor_key: request_id, skip_if_absent: true }
+  {{- end }}
+{{- end }}
+{{- end }}

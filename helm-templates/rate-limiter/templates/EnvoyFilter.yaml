@@ -1,3 +1,4 @@
+{{- if eq .Values.SERVICE_MESH_TYPE "Istio" -}}
 {{- include "ratelimit.validateDomains" . -}}
 {{- $root := . -}}
 {{- $cluster := include "ratelimit.rlsCluster" . -}}
@@ -108,5 +109,6 @@ spec:
                     header_name: "x-request-id"
                     descriptor_key: request_id
                     skip_if_absent: true
+{{- end }}
 {{- end }}
 {{- end }}
