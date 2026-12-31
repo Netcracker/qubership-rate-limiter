@@ -28,46 +28,31 @@ Run the commands of a row after the change in its first column. First prepare th
 | `helm-templates/`, `tests/charts` | `make helm-lint`, `make promtool`, then the chart tests below | all exit 0 |
 | Before opening a pull request | `make test` | exits with code 0, then check `git status` |
 
-Details that decide whether a result counts:
+Details that decide whether a result counts. Read `docs/testing.md` before using Docker, Redis, or a local E2E cluster.
 
 - Before any `go test` or `make test`, run `unset USE_EXISTING_CLUSTER REDIS_ADDR` in the same shell and read
-  `go env GOFLAGS`. If its tags include `e2e`, also run `export GOFLAGS=-tags=`: clearing the variable is not enough,
-  because `go env -w` can have saved the value. Otherwise the envtest suites can change the cluster of the current
-  kubeconfig context, even with `REQUIRE_ENVTEST=1`, the load test can write to a shared Redis, and `./...` and
-  `make test` can run the cluster tests.
-  With `REDIS_ADDR` unset, `go test ./...` in either module and `make test` can start Redis containers.
-  If Docker runs on a remote host, `records` can write to an unrelated Redis on the same local port. Before either
-  Redis suite uses Docker, check the active context and any `DOCKER_CONTEXT` or `DOCKER_HOST` overrides. Use Docker
-  only if each suite can reach its own container through a port bound to loopback on the test machine.
-  Otherwise, keep `docker` off `PATH` for general checks and use `REDIS_ADDR` for any required Redis checks below.
+  `go env GOFLAGS`. If its tags include `e2e`, also run `export GOFLAGS=-tags=`, even with the variable empty.
+  Otherwise the tests can change the cluster of the current kubeconfig context or write to a shared Redis.
+- With `REDIS_ADDR` unset, tests can start Redis containers. Let them use Docker only if it publishes ports on this
+  machine's loopback: a remote Docker can make `records` write to an unrelated Redis. Else keep `docker` off `PATH`.
 - If the effective `GOFLAGS` filter tests or prevent them from running, run the checks without those flags.
   For example, inherited `-run` or `-skip` flags can exclude the Redis tests. Keep the explicit `-run '^$'` for
   the E2E compile check.
 - With `USE_EXISTING_CLUSTER` unset and no binaries configured or detected, the envtest suites skip if
   `REQUIRE_ENVTEST` is empty or unset. Any nonempty value, including `0`, makes them fail. An invalid asset path can
   fail startup. `make setup-envtest` downloads the binaries into `bin/` and needs internet on the first run.
-- The Redis suites skip without `REDIS_ADDR` or Docker, and only `-v` shows the skip. Run
-  `cd engine && go test -v -count=1 ./store/redis`, then, in the root, `go test -v -count=1 ./service/internal/records`.
-  Set `REDIS_ADDR` for these two commands only, and only to a disposable Redis. They pass when both exit with code 0
-  and the output has no `REDIS_ADDR is not set`.
-- A standalone Redis does not test Redis Cluster behavior. After changing a scan across masters or the keys of a
-  `records` script, require both Redis Cluster tests in the `Build` workflow to pass. For a local check instead,
-  use an existing disposable Redis Cluster with multiple masters. Verify its addresses from the test machine.
-  Both commands above must pass with `REDIS_ADDR` set to those addresses and `REDIS_REQUIRE_CLUSTER=1`.
-- `make test-e2e-go` scales the operator, the service, and Redis to zero, and brings Redis back with one replica. Run it
-  only on a disposable cluster, such as kind, where the Redis behind the Secret `rate-limiter-redis` is disposable too:
-  it can be outside `E2E_NAMESPACE`. In one shell, export `KUBECONFIG` with the absolute path of that cluster's readable
-  kubeconfig, run `unset HELM_KUBECONTEXT HELM_KUBEAPISERVER`, check that `kubectl config current-context` names the
-  cluster, and run the target with `E2E_NAMESPACE` set (the default is `core`). The suite does not find a relative path,
-  and in a Pod it then uses the cluster that hosts the Pod. Helm, which the suite also runs, follows its own two
-  variables first. If you cannot verify both targets, use the `E2E` workflow: it creates its own kind cluster.
-- The suite installs nothing. A run counts only when the installed images and charts are built from your change and the
-  probe backend `tests/e2e/manifests/echo.yaml` is applied. `.github/workflows/e2e-test.yml` has every step.
-- Optional checks can skip on a passing E2E run. Missing required setup fails it. Check in `artifacts/e2e-go.xml` that
-  the suites of your change ran. The satellite suite needs `E2E_SATELLITE_NAMESPACE`: see `README.md#develop`.
+- The Redis suites skip without `REDIS_ADDR` or Docker. Run `cd engine && go test -v -count=1 ./store/redis`, then, in
+  the root, `go test -v -count=1 ./service/internal/records`, with `REDIS_ADDR` unset or set to a disposable Redis.
+  They pass when both exit with code 0 and the output has no `REDIS_ADDR is not set`.
+- After changing a scan across masters or the keys of a `records` script, require both Redis Cluster tests in the
+  `Build` workflow to pass: a standalone Redis does not test Redis Cluster behavior.
+- `make test-e2e-go` scales the operator, the service, and Redis to zero. Run it only on a disposable cluster with a
+  disposable Redis, after the steps of "Local E2E" in `docs/testing.md`. If you cannot do them, use the `E2E` workflow.
+  A run counts only with images and charts built from your change. Its suites must appear in `artifacts/e2e-go.xml`.
 - `make test` also generates, formats, and vets, so it can modify files. Commit only the changes the task asked for.
 - The chart tests are `CHARTS_TEST_REQUIRE_HELM=1 CHARTS_TEST_REQUIRE_PROMTOOL=1 go test -count=1 ./tests/charts/`.
   Without the two variables they skip with exit code 0 when `helm` or `promtool` is missing.
+  They need Helm 3.10 or newer: older versions have no `--set-json` flag.
 
 ## Generated files
 

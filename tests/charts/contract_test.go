@@ -160,7 +160,8 @@ func helmTemplate(chart, namespace string, extra ...string) ([]byte, error) {
 // helmTemplateArgs runs helm template on the chart in namespace with args and
 // no other values: no resource profile and no platform parameter.
 func helmTemplateArgs(chart, namespace string, args ...string) ([]byte, error) {
-	full := append([]string{"template", "t", chartFile(chart), "-n", namespace}, args...)
+	// Some helm versions default to a Kubernetes the charts refuse; a --kube-version in args wins.
+	full := append([]string{"template", "t", chartFile(chart), "-n", namespace, "--kube-version", "1.30.0"}, args...)
 	out, err := exec.Command("helm", full...).CombinedOutput()
 	if err != nil {
 		return out, fmt.Errorf("helm %s: %w\n%s", strings.Join(full, " "), err, out)
@@ -1430,7 +1431,7 @@ func TestCharts_refuseAClusterOlderThanKubernetes130(t *testing.T) {
 // contest over its ownership between the releases of every namespace.
 func TestCRDChart_ownsTheCRD(t *testing.T) {
 	t.Run("the CRD chart renders the generated CRD under the keep policy", func(t *testing.T) {
-		out, err := exec.Command("helm", "template", "t", chartFile("rate-limiter-crds")).CombinedOutput()
+		out, err := helmTemplateArgs("rate-limiter-crds", "biz")
 		require.NoError(t, err, "%s", out)
 		raw, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases",
 			"ratelimit.netcracker.com_ratelimitpolicies.yaml"))
