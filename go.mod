@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	github.com/MicahParks/jwkset v0.12.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20270101002921-953ce525807a
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20270102075203-83eddfa30415
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-logr/logr v1.4.4
